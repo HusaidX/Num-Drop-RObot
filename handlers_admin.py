@@ -1,75 +1,80 @@
+import re
 from bson import ObjectId
 from config import ADMIN_ID, SUPPORT_USERNAME
 from db import users_col, stock_col, deposits_col, ensure_user
 from mask import mask_with_country_code
-import re
 
 # Order alert message_id -> buyer_uid mapping
 admin_order_replies: dict[int, int] = {}
 
 
-def register_admin_handlers(bot):
-    # /addstock <vip|random> | <Country> | <Price> | <Quantity> | <Number>
-    @bot.message_handler(commands=["addstock"])
-    def add_stock_cmd(message):
-        if message.from_user.id != ADMIN_ID:
+def _insert_category_stock(bot, message, category: str, cmd_name: str):
+    if message.from_user.id != ADMIN_ID:
+        return
+    try:
+        raw = message.text.replace(cmd_name, "", 1).strip()
+        country, price_s, qty_s, base_num = [x.strip() for x in raw.split("|")]
+        price = int(price_s)
+        qty = int(qty_s)
+
+        if qty < 1:
+            bot.reply_to(message, "Quantity kam se kam 1 honi chahiye.")
             return
-        try:
-            raw = message.text.replace("/addstock", "", 1).strip()
-            cat, country, price_s, qty_s, base_num = [x.strip() for x in raw.split("|")]
-            cat = cat.lower()
-            if cat not in ["vip", "random"]:
-                bot.reply_to(message, "Category sirf `vip` ya `random` honi chahiye.", parse_mode="Markdown")
-                return
 
-            price = int(price_s)
-            qty = int(qty_s)
-            if qty < 1:
-                bot.reply_to(message, "Quantity kam se kam 1 honi chahiye.")
-                return
+        has_plus = base_num.strip().startswith("+")
+        digits = re.sub(r"\D", "", base_num)
+        docs = []
+        masked_preview = []
 
-            has_plus = base_num.strip().startswith("+")
-            digits = re.sub(r"\D", "", base_num)
-            docs = []
-            masked_preview = []
+        for i in range(qty):
+            if qty == 1:
+                full_num = base_num.strip()
+            else:
+                prefix_digits = digits[:-2] if len(digits) > 2 else ""
+                last_two = (int(digits[-2:]) + i) if len(digits) >= 2 else (int(digits) + i)
+                new_digits = f"{prefix_digits}{last_two:02d}" if len(digits) >= 2 else str(last_two)
+                full_num = f"+{new_digits}" if has_plus else new_digits
 
-            for i in range(qty):
-                if qty == 1:
-                    full_num = base_num.strip()
-                else:
-                    prefix_digits = digits[:-2] if len(digits) > 2 else ""
-                    last_two = (int(digits[-2:]) + i) if len(digits) >= 2 else (int(digits) + i)
-                    new_digits = f"{prefix_digits}{last_two:02d}" if len(digits) >= 2 else str(last_two)
-                    full_num = f"+{new_digits}" if has_plus else new_digits
+            masked = mask_with_country_code(full_num)
+            masked_preview.append(masked)
+            docs.append({
+                "category": category,
+                "country": country,
+                "price": price,
+                "full_number": full_num,
+                "masked_number": masked,
+                "status": "available",
+            })
 
-                masked = mask_with_country_code(full_num)
-                masked_preview.append(masked)
-                docs.append({
-                    "category": cat,
-                    "country": country,
-                    "price": price,
-                    "full_number": full_num,
-                    "masked_number": masked,
-                    "status": "available",
-                })
+        stock_col.insert_many(docs)
+        preview_str = "\n".join(f"• `{m}`" for m in masked_preview[:10])
+        bot.reply_to(
+            message,
+            (
+                f"✅ *{qty}* *{category.upper()}* stock added to MongoDB!\n"
+                f"Country: *{country}* | Price: *₹{price}*\n\n"
+                f"Masked View:\n{preview_str}"
+            ),
+            parse_mode="Markdown",
+        )
+    except Exception:
+        bot.reply_to(
+            message,
+            f"⚠️ Format:\n`{cmd_name} India | 150 | 3 | +919876543210`",
+            parse_mode="Markdown",
+        )
 
-            stock_col.insert_many(docs)
-            preview_str = "\n".join(f"• `{m}`" for m in masked_preview[:10])
-            bot.reply_to(
-                message,
-                (
-                    f"✅ *{qty}* stock added to MongoDB!\n"
-                    f"Category: *{cat}* | Country: *{country}* | Price: *₹{price}*\n\n"
-                    f"Masked View:\n{preview_str}"
-                ),
-                parse_mode="Markdown",
-            )
-        except Exception:
-            bot.reply_to(
-                message,
-                "⚠️ Format:\n`/addstock vip | India | 150 | 3 | +919876543210`",
-                parse_mode="Markdown",
-            )
+
+def register_admin_handlers(bot):
+    # VIP Number Add
+    @bot.message_handler(commands=["addvip"])
+    def add_vip_cmd(message):
+        _insert_category_stock(bot, message, "vip", "/addvip")
+
+    # Random Number Add
+    @bot.message_handler(commands=["addrandom"])
+    def add_random_cmd(message):
+        _insert_category_stock(bot, message, "random", "/addrandom")
 
     # Admin DM alert ka direct reply buyer ko bhejne ke liye
     @bot.message_handler(
