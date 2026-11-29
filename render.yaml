@@ -1,0 +1,21 @@
+services:
+  - type: worker
+    name: tg-store-bot
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_ID
+        sync: false
+      - key: LOG_GROUP_ID
+        sync: false
+      - key: MONGO_URI
+        sync: false
+      - key: SUPPORT_USERNAME
+        value: OnlyEthanParker
+      - key: UPI_ID
+        value: aapkaupi@okaxis
+      - key: MIN_DEPOSIT
+        value: "25"
