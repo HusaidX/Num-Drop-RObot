@@ -7,52 +7,26 @@ from db import deposits_col, ensure_user
 user_deposit_states: dict[int, dict] = {}
 
 
-def main_menu_keyboard():
-    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
-    kb.add(
-        types.KeyboardButton("Product"),
-        types.KeyboardButton("Sale Account"),
-        types.KeyboardButton("Profile"),
-        types.KeyboardButton("Deposit"),
-        types.KeyboardButton("Support"),
-    )
-    return kb
-
-
 def register_deposit_handlers(bot):
-    @bot.message_handler(func=lambda m: m.text == "Deposit")
-    def start_deposit(message):
-        uid = message.from_user.id
-        ensure_user(uid)
-        user_deposit_states[uid] = {"step": "awaiting_amount"}
-
-        kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
-        kb.add(types.KeyboardButton("⬅️ Back"))
-        bot.send_message(
-            message.chat.id,
-            f"💳 *Deposit*\n\nMinimum deposit: *₹{MIN_DEPOSIT}*\nAmount enter karein:",
-            parse_mode="Markdown",
-            reply_markup=kb,
-        )
-
     @bot.message_handler(
         content_types=["text"],
         func=lambda m: m.from_user.id in user_deposit_states,
     )
     def handle_deposit_steps(message):
+        from handlers_user import main_menu_keyboard
         uid = message.from_user.id
         state = user_deposit_states[uid]
 
         if message.text == "⬅️ Back":
             user_deposit_states.pop(uid, None)
-            bot.send_message(message.chat.id, "Main Menu:", reply_markup=main_menu_keyboard())
+            bot.send_message(message.chat.id, "Main Menu:", reply_markup=main_menu_keyboard(uid))
             return
 
         if state["step"] == "awaiting_amount":
             if not message.text.isdigit() or int(message.text) < MIN_DEPOSIT:
                 bot.send_message(
                     message.chat.id,
-                    f"⚠️ Kam se kam *₹{MIN_DEPOSIT}* amount daalein:",
+                    f"⚠️ Minimum *₹{MIN_DEPOSIT}* amount daalein:",
                     parse_mode="Markdown",
                 )
                 return
@@ -104,7 +78,7 @@ def register_deposit_handlers(bot):
             bot.send_message(
                 message.chat.id,
                 "✅ Deposit request bhej di gayi hai. Verification ke baad balance add hoga.",
-                reply_markup=main_menu_keyboard(),
+                reply_markup=main_menu_keyboard(uid),
             )
 
             log_kb = types.InlineKeyboardMarkup(row_width=2)
@@ -143,6 +117,7 @@ def register_deposit_handlers(bot):
     @bot.callback_query_handler(func=lambda call: call.data == "dep_paid_btn")
     def handle_paid_button(call):
         uid = call.from_user.id
+        ensure_user(uid, username=call.from_user.username)
         if uid in user_deposit_states and user_deposit_states[uid].get("step") == "awaiting_paid":
             user_deposit_states[uid]["step"] = "awaiting_photo"
             bot.answer_callback_query(call.id)
