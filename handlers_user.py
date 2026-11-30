@@ -1,9 +1,117 @@
+import math
 from bson import ObjectId
 from telebot import types
-from config import ADMIN_ID, SUPPORT_USERNAME
-from db import users_col, stock_col, orders_col, ensure_user
-from handlers_deposit import main_menu_keyboard, user_deposit_states
+from config import ADMIN_ID, SUPPORT_USERNAME, UPDATES_URL
+from db import users_col, categories_col, products_col, orders_col, ensure_user, log_transaction
+from handlers_deposit import user_deposit_states
 from handlers_admin import admin_order_replies
+from mask import format_display_number
+
+PAGE_SIZE = 16  # 2 columns x 8 rows like reference grid
+
+START_WELCOME_TEXT = (
+    "🛒 Choose the items you need:\n\n"
+    "❗️ If you have not used our products before, please make a small test purchase "
+    "first to avoid unnecessary disputes! Thank you for your cooperation"
+)
+
+
+def main_menu_keyboard(uid: int):
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+    cats = [c["name"] for c in categories_col.find({}).sort("name", 1)]
+    if not cats:
+        cats = ["Telegram", "WhatsApp", "Instagram", "Other"]
+
+    cat_buttons = [types.KeyboardButton(c) for c in cats]
+    for i in range(0, len(cat_buttons), 2):
+        kb.row(*cat_buttons[i : i + 2])
+
+    kb.row(
+        types.KeyboardButton("My Balance"),
+        types.KeyboardButton("My Orders"),
+    )
+    kb.row(
+        types.KeyboardButton("Support"),
+        types.KeyboardButton("📢 Updates"),
+    )
+    if uid == ADMIN_ID:
+        kb.row(types.KeyboardButton("🛠 Admin Panel"))
+    return kb
+
+
+def _available_types_for_service(service: str) -> list[str]:
+    found = []
+    for ptype in ["VIP", "Normal"]:
+        cnt = products_col.count_documents({
+            "service": service,
+            "product_type": ptype,
+            "active": True,
+            "quantity": {"$gt": 0},
+        })
+        if cnt > 0:
+            found.append(ptype)
+    return found
+
+
+def _send_country_grid(bot, chat_id, message_id, service: str, ptype: str, page: int):
+    items = list(
+        products_col.find({
+            "service": service,
+            "product_type": ptype,
+            "active": True,
+            "quantity": {"$gt": 0},
+        }).sort("country_label", 1)
+    )
+    if not items:
+        bot.edit_message_text(
+            chat_id=chat_id,
+            message_id=message_id,
+            text="Currently No Numbers Available. Please Check Again Later.",
+        )
+        return
+
+    total_pages = max(1, math.ceil(len(items) / PAGE_SIZE))
+    page = max(1, min(page, total_pages))
+    start = (page - 1) * PAGE_SIZE
+    page_items = items[start : start + PAGE_SIZE]
+
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    row_btns = []
+    for it in page_items:
+        label = f"{it['country_label']} · ₹{it['price']}"
+        row_btns.append(types.InlineKeyboardButton(label, callback_data=f"prod_{it['product_id']}"))
+        if len(row_btns) == 2:
+            kb.row(*row_btns)
+            row_btns = []
+    if row_btns:
+        kb.row(*row_btns)
+
+    nav_btns = []
+    if page > 1:
+        nav_btns.append(
+            types.InlineKeyboardButton("⬅️ Prev", callback_data=f"grid_{service}_{ptype}_{page - 1}")
+        )
+    if page < total_pages:
+        nav_btns.append(
+            types.InlineKeyboardButton("Next ➡️", callback_data=f"grid_{service}_{ptype}_{page + 1}")
+        )
+    if nav_btns:
+        kb.row(*nav_btns)
+
+    kb.row(types.InlineKeyboardButton("« Back", callback_data=f"srvmenu_{service}"))
+
+    text = (
+        f"🌐 *{service} — {ptype}*\n\n"
+        f"Choose a country. Price shown is per unit:\n"
+        f"📄 Page {page} of {total_pages}"
+    )
+    bot.edit_message_text(
+        chat_id=chat_id,
+        message_id=message_id,
+        text=text,
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
 
 
 def register_user_handlers(bot):
@@ -12,57 +120,72 @@ def register_user_handlers(bot):
         uid = message.from_user.id
         parts = message.text.split()
         ref_by = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
-        ensure_user(uid, ref_by=ref_by)
+        ensure_user(uid, username=message.from_user.username, ref_by=ref_by)
         user_deposit_states.pop(uid, None)
         bot.send_message(
             message.chat.id,
-            "Welcome! Menu se apna option chunein:",
-            reply_markup=main_menu_keyboard(),
+            START_WELCOME_TEXT,
+            reply_markup=main_menu_keyboard(uid),
         )
 
-    @bot.message_handler(func=lambda m: m.text == "Profile")
-    def profile_cmd(message):
+    @bot.message_handler(commands=["products"])
+    def products_cmd(message):
         uid = message.from_user.id
-        ensure_user(uid)
-        user_doc = users_col.find_one({"_id": uid}) or {"balance": 0}
+        ensure_user(uid, username=message.from_user.username)
+        cats = [c["name"] for c in categories_col.find({}).sort("name", 1)]
+        kb = types.InlineKeyboardMarkup(row_width=2)
+        for c in cats:
+            kb.add(types.InlineKeyboardButton(c, callback_data=f"srvmenu_{c}"))
+        bot.send_message(message.chat.id, "🛒 Select a service:", reply_markup=kb)
+
+    @bot.message_handler(commands=["balance"])
+    @bot.message_handler(func=lambda m: m.text == "My Balance")
+    def balance_cmd(message):
+        uid = message.from_user.id
+        ensure_user(uid, username=message.from_user.username)
+        doc = users_col.find_one({"_id": uid}) or {"balance": 0}
         bot_user = bot.get_me().username
         ref_link = f"https://t.me/{bot_user}?start={uid}"
         bot.send_message(
             message.chat.id,
             (
-                f"👤 *Profile*\n\n"
+                f"💰 *My Balance*\n\n"
                 f"🆔 User ID: `{uid}`\n"
-                f"💰 Balance: *₹{user_doc.get('balance', 0)}*\n"
+                f"💵 Balance: *₹{doc.get('balance', 0)}*\n"
                 f"🔗 Referral Link:\n`{ref_link}`"
             ),
             parse_mode="Markdown",
         )
 
-    @bot.message_handler(func=lambda m: m.text == "Sale Account")
-    def sale_account_cmd(message):
-        sale_text = (
-            "Send the account's phone number\n"
-            "Enter the login code Telegram sends\n"
-            "Enter the 2FA password (if any)\n"
-            "Withdraw anytime —  UPI\n\n"
-            "Ya ham DM sa sab karanga \n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "⚠️ Only sell accounts you own."
-        )
-        kb = types.InlineKeyboardMarkup()
-        kb.add(
-            types.InlineKeyboardButton(
-                f"💬 DM @{SUPPORT_USERNAME}", url=f"https://t.me/{SUPPORT_USERNAME}"
+    @bot.message_handler(commands=["myorders"])
+    @bot.message_handler(func=lambda m: m.text == "My Orders")
+    def my_orders_cmd(message):
+        uid = message.from_user.id
+        ensure_user(uid, username=message.from_user.username)
+        orders = list(orders_col.find({"user_id": uid}).sort("_id", -1).limit(10))
+        if not orders:
+            bot.send_message(message.chat.id, "📦 Aapke abhi tak koi orders nahi hain.")
+            return
+        lines = []
+        for o in orders:
+            num_txt = "Number Hidden" if o.get("is_hidden") else f"`{o.get('number_display', '')}`"
+            lines.append(
+                f"• `{o['product_id']}` | *{o['service']} {o['product_type']}* | "
+                f"{o['country_label']} | {num_txt} | *₹{o['price']}*"
             )
+        bot.send_message(
+            message.chat.id,
+            "📦 *My Orders (Last 10)*\n\n" + "\n".join(lines),
+            parse_mode="Markdown",
         )
-        bot.send_message(message.chat.id, sale_text, reply_markup=kb)
 
+    @bot.message_handler(commands=["support"])
     @bot.message_handler(func=lambda m: m.text == "Support")
     def support_cmd(message):
         kb = types.InlineKeyboardMarkup()
         kb.add(
             types.InlineKeyboardButton(
-                f"@{SUPPORT_USERNAME}", url=f"https://t.me/{SUPPORT_USERNAME}"
+                f"Contact @{SUPPORT_USERNAME}", url=f"https://t.me/{SUPPORT_USERNAME}"
             )
         )
         bot.send_message(
@@ -72,182 +195,225 @@ def register_user_handlers(bot):
             reply_markup=kb,
         )
 
-    @bot.message_handler(func=lambda m: m.text == "Product")
-    def product_cmd(message):
-        kb = types.InlineKeyboardMarkup(row_width=1)
-        kb.add(
-            types.InlineKeyboardButton("vip number", callback_data="cat_vip"),
-            types.InlineKeyboardButton("Random numbers", callback_data="cat_random"),
-        )
+    @bot.message_handler(func=lambda m: m.text == "📢 Updates")
+    def updates_cmd(message):
+        kb = types.InlineKeyboardMarkup()
+        kb.add(types.InlineKeyboardButton("📢 Join Updates Channel", url=UPDATES_URL))
         bot.send_message(
             message.chat.id,
-            "🛒 *Products*\n\nCategory chunein:",
+            f"📢 *Updates Channel*\n\n{UPDATES_URL}",
             parse_mode="Markdown",
             reply_markup=kb,
         )
 
-    @bot.callback_query_handler(func=lambda call: call.data.startswith(("cat_", "cntry_", "pick_", "cbuy_", "cancel_cbuy")))
-    def user_product_callbacks(call):
+    @bot.message_handler(
+        func=lambda m: categories_col.find_one({"name": m.text}) is not None
+    )
+    def service_button_handler(message):
+        service = message.text
+        uid = message.from_user.id
+        ensure_user(uid, username=message.from_user.username)
+        avail_types = _available_types_for_service(service)
+        if not avail_types:
+            bot.send_message(
+                message.chat.id,
+                "Currently No Numbers Available. Please Check Again Later.",
+            )
+            return
+
+        kb = types.InlineKeyboardMarkup(row_width=1)
+        for ptype in avail_types:
+            kb.add(
+                types.InlineKeyboardButton(
+                    f"{service} {ptype}", callback_data=f"grid_{service}_{ptype}_1"
+                )
+            )
+        bot.send_message(
+            message.chat.id,
+            f"🛒 *{service}* — Select Type:",
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+
+    @bot.callback_query_handler(
+        func=lambda call: call.data.startswith(("srvmenu_", "grid_", "prod_", "buy_", "cancel_buy"))
+    )
+    def product_flow_callbacks(call):
         data = call.data
         uid = call.from_user.id
-        ensure_user(uid)
+        ensure_user(uid, username=call.from_user.username)
 
-        if data in ["cat_vip", "cat_random"]:
-            cat = "vip" if data == "cat_vip" else "random"
-            pipeline = [
-                {"$match": {"category": cat, "status": "available"}},
-                {"$group": {"_id": "$country", "min_price": {"$min": "$price"}, "count": {"$sum": 1}}},
-                {"$sort": {"_id": 1}},
-            ]
-            countries = list(stock_col.aggregate(pipeline))
-            if not countries:
-                bot.answer_callback_query(call.id, "Stock empty hai.", show_alert=True)
+        if data.startswith("srvmenu_"):
+            service = data.split("_", 1)[1]
+            avail_types = _available_types_for_service(service)
+            if not avail_types:
+                bot.edit_message_text(
+                    chat_id=call.message.chat.id,
+                    message_id=call.message.message_id,
+                    text="Currently No Numbers Available. Please Check Again Later.",
+                )
                 return
-
             kb = types.InlineKeyboardMarkup(row_width=1)
-            for c in countries:
+            for ptype in avail_types:
                 kb.add(
                     types.InlineKeyboardButton(
-                        f"{c['_id']} : [ ₹{c['min_price']} | {c['count']} ]",
-                        callback_data=f"cntry_{cat}_{c['_id']}",
+                        f"{service} {ptype}", callback_data=f"grid_{service}_{ptype}_1"
                     )
                 )
             bot.edit_message_text(
                 chat_id=call.message.chat.id,
                 message_id=call.message.message_id,
-                text=f"🌍 *{cat.upper()}* — Country chunein:",
+                text=f"🛒 *{service}* — Select Type:",
                 parse_mode="Markdown",
                 reply_markup=kb,
             )
 
-        elif data.startswith("cntry_"):
-            _, cat, country = data.split("_", 2)
-            items = list(
-                stock_col.find(
-                    {"category": cat, "country": country, "status": "available"}
-                ).limit(20)
+        elif data.startswith("grid_"):
+            _, service, ptype, page_s = data.split("_", 3)
+            _send_country_grid(
+                bot, call.message.chat.id, call.message.message_id, service, ptype, int(page_s)
             )
-            if not items:
-                bot.answer_callback_query(call.id, "Is country mein stock nahi hai.", show_alert=True)
+
+        elif data.startswith("prod_"):
+            pid = data.split("_", 1)[1]
+            p = products_col.find_one({"product_id": pid, "active": True, "quantity": {"$gt": 0}})
+            if not p:
+                bot.answer_callback_query(call.id, "Currently No Numbers Available.", show_alert=True)
                 return
 
-            lines = "\n".join(f"• `{it['masked_number']}` — ₹{it['price']}" for it in items)
+            is_hidden = bool(p.get("is_hidden", False))
+            disp_num = format_display_number(p.get("number_raw"), is_hidden=is_hidden)
+            stock_status = "Stock Available" if p["quantity"] > 0 else "Out of Stock"
+
             kb = types.InlineKeyboardMarkup(row_width=1)
-            for it in items:
+            kb.add(types.InlineKeyboardButton("✅ Confirm Buy", callback_data=f"buy_{pid}"))
+            if is_hidden:
                 kb.add(
                     types.InlineKeyboardButton(
-                        f"{it['masked_number']} — ₹{it['price']}",
-                        callback_data=f"pick_{str(it['_id'])}",
+                        "💬 Contact Admin", url=f"https://t.me/{SUPPORT_USERNAME}"
                     )
                 )
-            kb.add(types.InlineKeyboardButton("« Back", callback_data=f"cat_{cat}"))
+            kb.add(types.InlineKeyboardButton("Cancel", callback_data="cancel_buy"))
 
+            text = (
+                f"📱 *Product Details*\n\n"
+                f"🆔 ID: `{p['product_id']}`\n"
+                f"📦 Service: *{p['service']} ({p['product_type']})*\n"
+                f"🌍 Country: *{p['country_label']}*\n"
+                f"📞 Number: `{disp_num}`\n"
+                f"📊 Status: *{stock_status}*\n"
+                f"💰 Price: *₹{p['price']}*"
+            )
             bot.edit_message_text(
                 chat_id=call.message.chat.id,
                 message_id=call.message.message_id,
-                text=f"📱 *{country}* ({cat.upper()}) — Stock:\n\n{lines}",
+                text=text,
                 parse_mode="Markdown",
                 reply_markup=kb,
             )
 
-        elif data.startswith("pick_"):
-            oid = ObjectId(data.split("_", 1)[1])
-            it = stock_col.find_one({"_id": oid, "status": "available"})
-            if not it:
-                bot.answer_callback_query(call.id, "Number available nahi hai.", show_alert=True)
-                return
-
-            kb = types.InlineKeyboardMarkup(row_width=2)
-            kb.add(
-                types.InlineKeyboardButton("Confirm Buy", callback_data=f"cbuy_{str(oid)}"),
-                types.InlineKeyboardButton("Cancel", callback_data="cancel_cbuy"),
-            )
+        elif data == "cancel_buy":
             bot.edit_message_text(
                 chat_id=call.message.chat.id,
                 message_id=call.message.message_id,
-                text=(
-                    f"🛒 *Confirm Buy*\n\n"
-                    f"Country: *{it['country']}*\n"
-                    f"Number: `{it['masked_number']}`\n"
-                    f"Price: *₹{it['price']}*"
-                ),
-                parse_mode="Markdown",
-                reply_markup=kb,
+                text="❌ Purchase cancelled.",
             )
 
-        elif data == "cancel_cbuy":
-            bot.edit_message_text(
-                chat_id=call.message.chat.id,
-                message_id=call.message.message_id,
-                text="❌ Cancelled.",
-            )
-
-        elif data.startswith("cbuy_"):
-            oid = ObjectId(data.split("_", 1)[1])
-            it = stock_col.find_one({"_id": oid, "status": "available"})
-            if not it:
-                bot.answer_callback_query(call.id, "Yeh number abhi bik gaya hai.", show_alert=True)
+        elif data.startswith("buy_"):
+            pid = data.split("_", 1)[1]
+            p = products_col.find_one({"product_id": pid, "active": True, "quantity": {"$gt": 0}})
+            if not p:
+                bot.answer_callback_query(call.id, "Product unavailable.", show_alert=True)
                 return
 
-            price = it["price"]
+            price = int(p["price"])
             user_doc = users_col.find_one({"_id": uid}) or {"balance": 0}
-            bal = user_doc.get("balance", 0)
-
+            bal = int(user_doc.get("balance", 0))
             if bal < price:
                 bot.answer_callback_query(
                     call.id,
-                    f"Balance kam hai! Price: ₹{price}, Balance: ₹{bal}",
+                    f"Insufficient balance! Needed: ₹{price}, Available: ₹{bal}",
                     show_alert=True,
                 )
                 return
 
-            # Atomically mark number as sold first
-            sold_doc = stock_col.find_one_and_update(
-                {"_id": oid, "status": "available"},
-                {"$set": {"status": "sold", "buyer_id": uid}},
+            # Atomic balance deduction first
+            deducted_user = users_col.find_one_and_update(
+                {"_id": uid, "balance": {"$gte": price}},
+                {"$inc": {"balance": -price}},
+                return_document=True,
             )
-            if not sold_doc:
-                bot.answer_callback_query(call.id, "Dobara try karein.", show_alert=True)
+            if not deducted_user:
+                bot.answer_callback_query(call.id, "Insufficient balance.", show_alert=True)
                 return
 
-            # Deduct balance
-            users_col.update_one({"_id": uid}, {"$inc": {"balance": -price}})
+            # Atomic stock decrement; refund balance if stock ran out concurrently
+            updated_prod = products_col.find_one_and_update(
+                {"product_id": pid, "active": True, "quantity": {"$gt": 0}},
+                {"$inc": {"quantity": -1}},
+                return_document=True,
+            )
+            if not updated_prod:
+                users_col.update_one({"_id": uid}, {"$inc": {"balance": price}})
+                bot.answer_callback_query(call.id, "Out of stock. Balance refunded.", show_alert=True)
+                return
 
-            order_res = orders_col.insert_one({
+            if updated_prod["quantity"] <= 0:
+                products_col.update_one({"product_id": pid}, {"$set": {"active": False}})
+
+            is_hidden = bool(p.get("is_hidden", False))
+            actual_num = p.get("number_raw") or "N/A"
+            buyer_num_text = "Number Hidden" if is_hidden else f"`{actual_num}`"
+
+            order_ins = orders_col.insert_one({
                 "user_id": uid,
-                "stock_id": oid,
-                "country": it["country"],
-                "full_number": it["full_number"],
+                "username": call.from_user.username,
+                "product_id": pid,
+                "service": p["service"],
+                "product_type": p["product_type"],
+                "country_label": p["country_label"],
+                "is_hidden": is_hidden,
+                "number_display": "Number Hidden" if is_hidden else actual_num,
                 "price": price,
-                "status": "paid_waiting_otp",
             })
 
-            new_bal = bal - price
-            bot.answer_callback_query(call.id, "Balance cut ho gaya!")
+            log_transaction(
+                user_id=uid,
+                tx_type="purchase",
+                amount=-price,
+                details=f"Order {order_ins.inserted_id} | {pid} | {p['country_label']}",
+                actor_id=uid,
+            )
+
+            bot.answer_callback_query(call.id, "Order confirmed!")
             bot.edit_message_text(
                 chat_id=call.message.chat.id,
                 message_id=call.message.message_id,
                 text=(
-                    f"✅ *Order Confirmed*\n"
-                    f"Order ID: `{order_res.inserted_id}`\n"
-                    f"Country: *{it['country']}*\n"
-                    f"Deducted: *₹{price}*\n"
-                    f"Remaining Balance: *₹{new_bal}*"
+                    f"✅ *Order Confirmed*\n\n"
+                    f"🆔 Product: `{pid}`\n"
+                    f"📦 Type: *{p['service']} {p['product_type']}*\n"
+                    f"🌍 Country: *{p['country_label']}*\n"
+                    f"📞 Number: {buyer_num_text}\n"
+                    f"💰 Paid: *₹{price}*\n"
+                    f"💵 Remaining Balance: *₹{deducted_user['balance']}*"
                 ),
                 parse_mode="Markdown",
             )
 
             uname = f"@{call.from_user.username}" if call.from_user.username else "No Username"
-            admin_msg = bot.send_message(
+            admin_alert = bot.send_message(
                 ADMIN_ID,
                 (
-                    f"📩 *New Order*\n\n"
-                    f"👤 Buyer: `{uid}` ({uname})\n"
-                    f"🌍 Country: *{it['country']}*\n"
-                    f"📞 Number: `{it['full_number']}`\n"
-                    f"💰 Deducted: *₹{price}*\n\n"
-                    f"💡 Is message ko **Reply** karke time ya OTP bhejein."
+                    f"📩 *New Purchase Alert*\n\n"
+                    f"👤 Buyer ID: `{uid}` ({uname})\n"
+                    f"🆔 Product ID: `{pid}`\n"
+                    f"📦 Service/Type: *{p['service']} — {p['product_type']}*\n"
+                    f"🌍 Country: *{p['country_label']}*\n"
+                    f"📞 Actual Number: `{actual_num}` (Hidden: `{is_hidden}`)\n"
+                    f"💰 Paid Amount: *₹{price}*\n\n"
+                    f"💡 Is message ko **Reply** karke buyer ko update bhejein."
                 ),
                 parse_mode="Markdown",
             )
-            admin_order_replies[admin_msg.message_id] = uid
+            admin_order_replies[admin_alert.message_id] = uid
