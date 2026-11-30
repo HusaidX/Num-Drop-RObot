@@ -3,12 +3,16 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import telebot
 from config import BOT_TOKEN
+from db import init_defaults
 from handlers_admin import register_admin_handlers
 from handlers_deposit import register_deposit_handlers
 from handlers_user import register_user_handlers
 
+init_defaults()
+
 bot = telebot.TeleBot(BOT_TOKEN)
 
+# Order matters: admin -> deposit -> user
 register_admin_handlers(bot)
 register_deposit_handlers(bot)
 register_user_handlers(bot)
@@ -22,7 +26,6 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"Bot is running!")
 
     def log_message(self, format, *args):
-        # Console logs clean rakhne ke liye access log mute
         return
 
 
