@@ -12,7 +12,6 @@ init_defaults()
 
 bot = telebot.TeleBot(BOT_TOKEN)
 
-# Order matters: admin -> deposit -> user
 register_admin_handlers(bot)
 register_deposit_handlers(bot)
 register_user_handlers(bot)
