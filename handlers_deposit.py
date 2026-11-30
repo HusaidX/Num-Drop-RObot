@@ -20,12 +20,27 @@ def _send_payment_instructions(bot, chat_id: int, amount: float):
     )
 
     if UPI_QR_SOURCE:
-        if os.path.exists(UPI_QR_SOURCE):
-            with open(UPI_QR_SOURCE, "rb") as photo_file:
+        src = UPI_QR_SOURCE.strip()
+        if src.startswith(("http://", "https://")):
+            try:
+                bot.send_photo(chat_id, src, caption=caption, parse_mode="Markdown", reply_markup=kb)
+                return
+            except Exception:
+                bot.send_message(
+                    chat_id,
+                    f"{caption}\n\n🔗 *QR Code Link:* {src}",
+                    parse_mode="Markdown",
+                    reply_markup=kb,
+                )
+                return
+
+        if os.path.exists(src):
+            with open(src, "rb") as photo_file:
                 bot.send_photo(chat_id, photo_file, caption=caption, parse_mode="Markdown", reply_markup=kb)
             return
+
         try:
-            bot.send_photo(chat_id, UPI_QR_SOURCE, caption=caption, parse_mode="Markdown", reply_markup=kb)
+            bot.send_photo(chat_id, src, caption=caption, parse_mode="Markdown", reply_markup=kb)
             return
         except Exception:
             pass
