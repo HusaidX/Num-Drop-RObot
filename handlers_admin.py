@@ -156,10 +156,8 @@ def register_admin_handlers(bot):
             create_product_cmd(message)
         elif t == "Category List":
             category_list_cmd(message)
-        elif t == "Product List":
+        elif t in ["Product List", "Stock Details"]:
             products_admin_cmd(message)
-        elif t == "Stock Details":
-            stock_admin_cmd(message)
         elif t == "Users List":
             users_admin_cmd(message)
         elif t == "Transaction History":
@@ -381,7 +379,7 @@ def register_admin_handlers(bot):
             return
         try:
             parts = [x.strip() for x in message.text.split("|")]
-            if len(parts) < 5:
+            if len(parts) < 4:
                 raise ValueError("Missing fields")
             svc_tokens = parts[0].split()
             service = svc_tokens[1] if len(svc_tokens) > 1 else "Telegram"
@@ -391,13 +389,16 @@ def register_admin_handlers(bot):
             price = float(parts[3])
             qty = int(parts[4]) if len(parts) > 4 and parts[4] else 1
 
+            if not country_label or not num_str or price < 0 or qty < 1:
+                raise ValueError("Invalid values")
+
             ok, res = _save_product(
                 bot=bot,
                 service=service,
                 product_type=ptype,
                 country_label=country_label,
                 price=price,
-                quantity=max(1, qty),
+                quantity=qty,
                 number_raw=num_str,
                 is_hidden=False,
             )
