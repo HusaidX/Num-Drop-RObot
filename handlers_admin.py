@@ -19,53 +19,49 @@ admin_wizard_states: dict[int, dict] = {}
 pending_cat_delete: dict[int, str] = {}
 
 ADMIN_COMMANDS_GUIDE_TEXT = (
-    "🛠 *ADMIN COMMANDS GUIDE (WITH EXAMPLES)*\n"
+    "🛠 *ADMIN COMMANDS*\n"
     "━━━━━━━━━━━━━━━━━━━━\n\n"
-    "*1. Product & Stock Commands*\n"
-    "• `/CreateProduct` — Step-by-step button wizard se product add karein.\n"
-    "  Example: `/CreateProduct`\n\n"
-    "• `/Addnum` — Actual/masked number product add karein.\n"
-    "  Format: `/Addnum | Service Type | Flag Country +Code | Number | Price | [Qty]`\n"
-    "  Example: `/Addnum | Telegram VIP | 🇮🇳 India +91 | 98765***** | 100 | 10`\n\n"
-    "• `/HideAdd` — Hidden number stock add karein (buyer ko `Number Hidden` dikhega).\n"
-    "  Format: `/HideAdd | VIP/Normal | Flag Country +Code | Price | [Qty]`\n"
-    "  Example: `/HideAdd | VIP | 🇮🇳 India +91***** ***** | 100 | 10`\n\n"
-    "• `/Addstock` — Existing stock badhayein ya naya stock add karein.\n"
-    "  Format: `/Addstock | Service Type | Flag Country +Code | Price | Qty`\n"
-    "  Example: `/Addstock | Telegram VIP | 🇮🇳 India +91 | 100 | 10`\n\n"
-    "• `/Removestock` — Kisi product ki quantity kam karein.\n"
-    "  Format: `/Removestock | PRODUCT_ID | Qty`\n"
-    "  Example: `/Removestock | PR1234 | 5`\n\n"
-    "• `/Removenum` — Product ko permanently delete karein.\n"
-    "  Format: `/Removenum | PRODUCT_ID`\n"
-    "  Example: `/Removenum | PR1234`\n\n"
-    "*2. Category Commands*\n"
-    "• `/CategoryAdd` — Nayi category add karein.\n"
-    "  Example: `/CategoryAdd | Instagram`\n\n"
-    "• `/CategoryRemove` — Category aur uske products remove karein.\n"
-    "  Example: `/CategoryRemove | Instagram`\n\n"
-    "• `/CategoryList` — Saari active categories dekhein.\n"
-    "  Example: `/CategoryList`\n\n"
-    "*3. User & Balance Commands*\n"
-    "• `/Addbalance` — User ke UPI balance mein balance add karein.\n"
-    "  Format: `/Addbalance | USER_ID | Amount`\n"
-    "  Example: `/Addbalance | 123456789 | 500`\n\n"
-    "• `/Removebalance` — User ka balance deduct karein.\n"
-    "  Format: `/Removebalance | USER_ID | Amount`\n"
-    "  Example: `/Removebalance | 123456789 | 200`\n\n"
-    "• `/Balance` — User ka UPI aur Referral balance check karein.\n"
-    "  Example: `/Balance | 123456789`\n\n"
-    "• `/Userinfo` — User ki complete info dekhein.\n"
-    "  Example: `/Userinfo | 123456789`\n\n"
-    "• `/Users` — Users list aur balances dekhein.\n"
-    "  Example: `/Users`\n\n"
-    "*4. Reports & Order Reply*\n"
-    "• `/Products` ya `/Stock` — Saare products/stock ki list dekhein.\n"
-    "  Example: `/Stock`\n\n"
-    "• `/History` ya `/Transactions` — Recent transactions dekhein.\n"
-    "  Example: `/History`\n\n"
-    "• *Order Reply:* Jab naya order aaye, us alert message ko **Reply** karke text likhein—woh seedha buyer ko chala jayega."
+    "• `/CreateProduct` — Button se product banayein\n"
+    "  Ex: `/CreateProduct`\n\n"
+    "• `/Addnum` — Number add karein\n"
+    "  Ex: `/Addnum | Telegram VIP | 🇮🇳 India +91 | 98765***** | 100 | 5`\n\n"
+    "• `/HideAdd` — Hidden number add karein\n"
+    "  Ex: `/HideAdd | VIP | 🇮🇳 India +91***** ***** | 100 | 5`\n\n"
+    "• `/Removenum` — Number/product delete karein\n"
+    "  Ex: `/Removenum PR1234`\n\n"
+    "• `/Addstock` — Stock badhayein\n"
+    "  Ex: `/Addstock | Telegram VIP | 🇮🇳 India +91 | 100 | 5`\n\n"
+    "• `/Removestock` — Stock kam karein\n"
+    "  Ex: `/Removestock PR1234 2`\n\n"
+    "• `/CategoryAdd` — Category banayein\n"
+    "  Ex: `/CategoryAdd Instagram`\n\n"
+    "• `/CategoryRemove` — Category hatayein\n"
+    "  Ex: `/CategoryRemove Instagram`\n\n"
+    "• `/CategoryList` — Categories dekhein\n"
+    "  Ex: `/CategoryList`\n\n"
+    "• `/Addbalance` — UPI balance badhayein\n"
+    "  Ex: `/Addbalance 123456789 500`\n\n"
+    "• `/Removebalance` — Balance katayein\n"
+    "  Ex: `/Removebalance 123456789 200`\n\n"
+    "• `/Balance` — Balance check karein\n"
+    "  Ex: `/Balance 123456789`\n\n"
+    "• `/Userinfo` — User detail dekhein\n"
+    "  Ex: `/Userinfo 123456789`\n\n"
+    "• `/Users` — Saare users dekhein\n"
+    "  Ex: `/Users`\n\n"
+    "• `/Stock` — Saara stock dekhein\n"
+    "  Ex: `/Stock`\n\n"
+    "• `/History` — Transactions dekhein\n"
+    "  Ex: `/History`\n\n"
+    "• *Buyer reply:* Order message ko **Reply** karke likhein."
 )
+
+
+def _split_cmd_args(text: str, cmd_name: str) -> list[str]:
+    body = text.replace(f"/{cmd_name}", "", 1).strip()
+    if "|" in body:
+        return [p.strip() for p in body.split("|") if p.strip()]
+    return body.split()
 
 
 def _generate_unique_pid() -> str:
@@ -370,7 +366,7 @@ def register_admin_handlers(bot):
         except Exception as e:
             bot.reply_to(
                 message,
-                f"⚠️ Error: `{e}`\nFormat:\n`/Addnum | Telegram VIP | 🇮🇳 India +91 | 98765***** | 100 | 10`",
+                f"⚠️ Error: `{e}`\nEx: `/Addnum | Telegram VIP | 🇮🇳 India +91 | 98765***** | 100 | 5`",
                 parse_mode="Markdown",
             )
 
@@ -407,7 +403,7 @@ def register_admin_handlers(bot):
         except Exception as e:
             bot.reply_to(
                 message,
-                f"⚠️ Error: `{e}`\nFormat:\n`/HideAdd | VIP | 🇮🇳 India +91***** ***** | 100 | 10`",
+                f"⚠️ Error: `{e}`\nEx: `/HideAdd | VIP | 🇮🇳 India +91***** ***** | 100 | 5`",
                 parse_mode="Markdown",
             )
 
@@ -453,7 +449,7 @@ def register_admin_handlers(bot):
         except Exception as e:
             bot.reply_to(
                 message,
-                f"⚠️ Error: `{e}`\nFormat:\n`/Addstock | Telegram VIP | 🇮🇳 India +91 | 100 | 10`",
+                f"⚠️ Error: `{e}`\nEx: `/Addstock | Telegram VIP | 🇮🇳 India +91 | 100 | 5`",
                 parse_mode="Markdown",
             )
 
@@ -462,36 +458,47 @@ def register_admin_handlers(bot):
         if not is_admin(message.from_user.id):
             return
         try:
-            pid, qty_s = [x.strip() for x in message.text.replace("/Removestock", "", 1).split("|", 1)]
-            qty = int(qty_s)
+            args = _split_cmd_args(message.text, "Removestock")
+            if len(args) < 2:
+                raise ValueError("Missing args")
+            pid = args[0]
+            qty = int(args[1])
+            if qty < 1:
+                raise ValueError("Invalid qty")
             p = products_col.find_one({"product_id": pid})
             if not p:
-                bot.reply_to(message, "⚠️ Product not found.")
+                bot.reply_to(message, "⚠️ Product nahi mila.")
                 return
             new_qty = max(0, int(p["quantity"]) - qty)
             products_col.update_one({"product_id": pid}, {"$set": {"quantity": new_qty, "active": new_qty > 0}})
             bot.reply_to(message, f"✅ `{pid}` remaining quantity: *{new_qty}*", parse_mode="Markdown")
         except Exception:
-            bot.reply_to(message, "⚠️ Format:\n`/Removestock | PR001 | 5`", parse_mode="Markdown")
+            bot.reply_to(message, "⚠️ Ex: `/Removestock PR1234 2`", parse_mode="Markdown")
 
     @bot.message_handler(commands=["Removenum"])
     def remove_num_cmd(message):
         if not is_admin(message.from_user.id):
             return
-        try:
-            pid = message.text.replace("/Removenum", "", 1).replace("|", "").strip()
-            res = products_col.delete_one({"product_id": pid})
-            bot.reply_to(message, f"🗑️ `{pid}` deleted." if res.deleted_count else "⚠️ Product not found.", parse_mode="Markdown")
-        except Exception:
-            bot.reply_to(message, "⚠️ Format:\n`/Removenum | PR001`", parse_mode="Markdown")
+        args = _split_cmd_args(message.text, "Removenum")
+        if not args:
+            bot.reply_to(message, "⚠️ Ex: `/Removenum PR1234`", parse_mode="Markdown")
+            return
+        pid = args[0]
+        res = products_col.delete_one({"product_id": pid})
+        bot.reply_to(
+            message,
+            f"🗑️ `{pid}` deleted." if res.deleted_count else "⚠️ Product nahi mila.",
+            parse_mode="Markdown",
+        )
 
     @bot.message_handler(commands=["CategoryAdd"])
     def category_add_cmd(message):
         if not is_admin(message.from_user.id):
             return
-        cname = message.text.replace("/CategoryAdd", "", 1).replace("|", "").strip()
+        args = _split_cmd_args(message.text, "CategoryAdd")
+        cname = " ".join(args).strip()
         if not cname:
-            bot.reply_to(message, "⚠️ Format:\n`/CategoryAdd | Telegram`", parse_mode="Markdown")
+            bot.reply_to(message, "⚠️ Ex: `/CategoryAdd Instagram`", parse_mode="Markdown")
             return
         try:
             categories_col.insert_one({"name": cname})
@@ -503,9 +510,10 @@ def register_admin_handlers(bot):
     def category_remove_cmd(message):
         if not is_admin(message.from_user.id):
             return
-        cname = message.text.replace("/CategoryRemove", "", 1).replace("|", "").strip()
-        if not categories_col.find_one({"name": cname}):
-            bot.reply_to(message, "⚠️ Category not found.")
+        args = _split_cmd_args(message.text, "CategoryRemove")
+        cname = " ".join(args).strip()
+        if not cname or not categories_col.find_one({"name": cname}):
+            bot.reply_to(message, "⚠️ Category nahi mili. Ex: `/CategoryRemove Instagram`", parse_mode="Markdown")
             return
         prod_cnt = products_col.count_documents({"service": cname})
         pending_cat_delete[message.from_user.id] = cname
@@ -555,9 +563,11 @@ def register_admin_handlers(bot):
         if not is_admin(message.from_user.id):
             return
         try:
-            uid_s, amt_s = [x.strip() for x in message.text.replace("/Addbalance", "", 1).split("|", 1)]
-            uid = int(uid_s)
-            amt = round(float(amt_s), 2)
+            args = _split_cmd_args(message.text, "Addbalance")
+            if len(args) < 2:
+                raise ValueError("Missing args")
+            uid = int(args[0])
+            amt = round(float(args[1]), 2)
             ensure_user(uid)
             doc = users_col.find_one_and_update(
                 {"_id": uid},
@@ -568,16 +578,18 @@ def register_admin_handlers(bot):
             bot.reply_to(message, f"✅ User `{uid}` UPI balance: *₹{float(doc['upi_balance']):g}*", parse_mode="Markdown")
             bot.send_message(uid, f"💰 Admin ne aapke UPI balance mein *₹{amt:g}* add kiya hai.", parse_mode="Markdown")
         except Exception:
-            bot.reply_to(message, "⚠️ Format:\n`/Addbalance | USER_CHAT_ID | 500`", parse_mode="Markdown")
+            bot.reply_to(message, "⚠️ Ex: `/Addbalance 123456789 500`", parse_mode="Markdown")
 
     @bot.message_handler(commands=["Removebalance"])
     def remove_balance_cmd(message):
         if not is_admin(message.from_user.id):
             return
         try:
-            uid_s, amt_s = [x.strip() for x in message.text.replace("/Removebalance", "", 1).split("|", 1)]
-            uid = int(uid_s)
-            amt = round(float(amt_s), 2)
+            args = _split_cmd_args(message.text, "Removebalance")
+            if len(args) < 2:
+                raise ValueError("Missing args")
+            uid = int(args[0])
+            amt = round(float(args[1]), 2)
             ensure_user(uid)
             doc = users_col.find_one({"_id": uid}) or {}
             upi_b = float(doc.get("upi_balance", 0.0))
@@ -594,14 +606,14 @@ def register_admin_handlers(bot):
             log_transaction(uid, "admin_remove", -amt, f"Removed by admin {message.from_user.id}", message.from_user.id)
             bot.reply_to(message, f"✅ User `{uid}` se *₹{amt:g}* balance remove kiya gaya.", parse_mode="Markdown")
         except Exception:
-            bot.reply_to(message, "⚠️ Format:\n`/Removebalance | USER_CHAT_ID | 200`", parse_mode="Markdown")
+            bot.reply_to(message, "⚠️ Ex: `/Removebalance 123456789 200`", parse_mode="Markdown")
 
     @bot.message_handler(commands=["Balance"])
     def admin_balance_check_cmd(message):
         if not is_admin(message.from_user.id):
             return
-        raw = message.text.replace("/Balance", "", 1).replace("|", "").strip()
-        target_id = int(raw) if raw.isdigit() else message.from_user.id
+        args = _split_cmd_args(message.text, "Balance")
+        target_id = int(args[0]) if args and args[0].isdigit() else message.from_user.id
         doc = users_col.find_one({"_id": target_id}) or {}
         bot.reply_to(
             message,
@@ -614,10 +626,13 @@ def register_admin_handlers(bot):
         if not is_admin(message.from_user.id):
             return
         try:
-            uid = int(message.text.replace("/Userinfo", "", 1).replace("|", "").strip())
+            args = _split_cmd_args(message.text, "Userinfo")
+            if not args or not args[0].isdigit():
+                raise ValueError("Invalid user id")
+            uid = int(args[0])
             doc = users_col.find_one({"_id": uid})
             if not doc:
-                bot.reply_to(message, "⚠️ User not found.")
+                bot.reply_to(message, "⚠️ User nahi mila.")
                 return
             bot.reply_to(
                 message,
@@ -632,7 +647,7 @@ def register_admin_handlers(bot):
                 parse_mode="Markdown",
             )
         except Exception:
-            bot.reply_to(message, "⚠️ Format:\n`/Userinfo | USER_CHAT_ID`", parse_mode="Markdown")
+            bot.reply_to(message, "⚠️ Ex: `/Userinfo 123456789`", parse_mode="Markdown")
 
     @bot.message_handler(commands=["Users"])
     def users_admin_cmd(message):
