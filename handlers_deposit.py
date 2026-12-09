@@ -59,20 +59,75 @@ def _send_payment_card(bot, chat_id: int, amount: float, ref_id: str):
     kb.add(types.InlineKeyboardButton("✅ I Have Paid", callback_data="dep_paid_btn"))
 
     text = (
-        "💳 𝗡𝘂𝗺𝗗𝗿𝗼𝗽𝗥𝗼𝗯𝗼𝘁 – 𝗨𝗣𝗜 𝗣𝗮𝘆𝗺𝗲𝗻𝘁\n"
+        "💳 𝗨𝗣𝗜 𝗗𝗲𝗽𝗼𝘀𝗶𝘁 𝗗𝗲𝘁𝗮𝗶𝗹𝘀\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
         f"💰 Amount: ₹{amount:.2f}\n\n"
-        f"🔖 Unique Ref ID:\n\n{ref_id}\n\n"
-        "🔄 A new unique Ref ID will be generated for every payment.\n\n"
-        f"💳 UPI ID:\n\n{UPI_ID}\n\n"
-        f"⚠️ Pay EXACTLY ₹{amount:.2f}.\n\n"
-        "📸 After payment, tap ✅ I Have Paid and upload your payment screenshot.\n\n"
-        "🔴 Pay only from your own UPI account. Third-party payments will NOT be credited.\n\n"
-        "⏱️ QR Validity: 15 Minutes\n\n"
+        "🏦 Owner UPI ID:\n\n"
+        f"{UPI_ID}\n\n"
+        f"🔖 Unique Ref ID: {ref_id}\n\n"
+        "📲 Pay using the UPI ID or scan the QR code.\n\n"
+        "⚠️ Please pay the exact amount.\n\n"
+        "👇 After payment, tap ✅ I Have Paid.\n\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "🙏 Thank you for using NumDropRObot!"
+        "🔒 Secure Payment | Thank You!"
     )
     bot.send_message(chat_id, text, reply_markup=kb)
+
+
+def _finalize_deposit(bot, chat_id: int, uid: int, username: str | None, amount: float, ref_id: str, photo_id: str, utr: str):
+    from handlers_user import main_menu_keyboard
+
+    try:
+        res = deposits_col.insert_one({
+            "user_id": uid,
+            "username": username,
+            "amount": amount,
+            "ref_id": ref_id,
+            "utr": utr,
+            "photo_file_id": photo_id,
+            "status": "pending",
+        })
+    except DuplicateKeyError:
+        bot.send_message(chat_id, "⚠️ Yeh UTR / TRF ID pehle hi submit ho chuki hai.")
+        return False
+
+    dep_id = str(res.inserted_id)
+    user_deposit_states.pop(uid, None)
+
+    bot.send_message(
+        chat_id,
+        (
+            "✅ *Deposit Request Submitted!*\n\n"
+            f"💰 Amount: *₹{amount:.2f}*\n"
+            f"🔖 Ref ID: `{ref_id}`\n"
+            f"🧾 TRF / UTR: `{utr}`\n\n"
+            "⏳ *12 ghante* mein aapka payment verify karke aapke account (UPI balance) mein add ho jayega."
+        ),
+        parse_mode="Markdown",
+        reply_markup=main_menu_keyboard(uid),
+    )
+
+    if LOG_GROUP_ID:
+        log_kb = types.InlineKeyboardMarkup(row_width=2)
+        log_kb.add(
+            types.InlineKeyboardButton("✅ Approve", callback_data=f"log_app_{dep_id}"),
+            types.InlineKeyboardButton("❌ Reject", callback_data=f"log_rej_{dep_id}"),
+        )
+        uname = f"@{username}" if username else "No Username"
+        bot.send_photo(
+            LOG_GROUP_ID,
+            photo_id,
+            caption=(
+                "🚨 *Deposit Alert*\n\n"
+                f"👤 User: `{uid}` ({uname})\n"
+                f"🔖 Ref ID: `{ref_id}`\n"
+                f"💵 Amount: *₹{amount:.2f}*\n"
+                f"🧾 TRF / UTR: `{utr}`"
+            ),
+            parse_mode="Markdown",
+            reply_markup=log_kb,
+        )
+    return True
 
 
 def register_deposit_handlers(bot):
@@ -119,84 +174,92 @@ def register_deposit_handlers(bot):
             state["step"] = "awaiting_paid"
             _send_payment_card(bot, message.chat.id, state["amount"], ref_id)
 
-        elif state["step"] == "awaiting_utr":
-            utr = message.text.strip()
-            if not re.fullmatch(r"[A-Za-z0-9]{8,25}", utr):
-                bot.send_message(message.chat.id, "⚠️ Kripya sahi UTR / TRF ID bhejein:")
+        elif state["step"] == "awaiting_photo_or_utr":
+            txt = message.text.strip()
+            if txt.lower() in ("skip", "optional", "no", "none", "-"):
+                if state.get("photo_id"):
+                    _finalize_deposit(
+                        bot=bot,
+                        chat_id=message.chat.id,
+                        uid=uid,
+                        username=message.from_user.username,
+                        amount=state["amount"],
+                        ref_id=state["ref_id"],
+                        photo_id=state["photo_id"],
+                        utr=f"NOUTR-{state['ref_id']}",
+                    )
+                else:
+                    bot.send_message(message.chat.id, "📸 Pehle payment screenshot bhejein:")
                 return
 
-            try:
-                res = deposits_col.insert_one({
-                    "user_id": uid,
-                    "username": message.from_user.username,
-                    "amount": state["amount"],
-                    "ref_id": state["ref_id"],
-                    "utr": utr,
-                    "photo_file_id": state["photo_id"],
-                    "status": "pending",
-                })
-            except DuplicateKeyError:
-                bot.send_message(message.chat.id, "⚠️ Yeh UTR / TRF ID pehle hi submit ho chuki hai.")
-                return
-
-            dep_id = str(res.inserted_id)
-            amount = state["amount"]
-            ref_id = state["ref_id"]
-            photo_id = state["photo_id"]
-            user_deposit_states.pop(uid, None)
-
-            bot.send_message(
-                message.chat.id,
-                (
-                    "✅ *Deposit Request Submitted!*\n\n"
-                    f"💰 Amount: *₹{amount:.2f}*\n"
-                    f"🔖 Ref ID: `{ref_id}`\n"
-                    f"🧾 TRF / UTR: `{utr}`\n\n"
-                    "⏳ *12 ghante* mein aapka payment verify karke aapke account (UPI balance) mein add ho jayega."
-                ),
-                parse_mode="Markdown",
-                reply_markup=main_menu_keyboard(uid),
-            )
-
-            if LOG_GROUP_ID:
-                log_kb = types.InlineKeyboardMarkup(row_width=2)
-                log_kb.add(
-                    types.InlineKeyboardButton("✅ Approve", callback_data=f"log_app_{dep_id}"),
-                    types.InlineKeyboardButton("❌ Reject", callback_data=f"log_rej_{dep_id}"),
-                )
-                uname = f"@{message.from_user.username}" if message.from_user.username else "No Username"
-                bot.send_photo(
-                    LOG_GROUP_ID,
-                    photo_id,
-                    caption=(
-                        "🚨 *Deposit Alert*\n\n"
-                        f"👤 User: `{uid}` ({uname})\n"
-                        f"🔖 Ref ID: `{ref_id}`\n"
-                        f"💵 Amount: *₹{amount:.2f}*\n"
-                        f"🧾 TRF / UTR: `{utr}`"
-                    ),
-                    parse_mode="Markdown",
-                    reply_markup=log_kb,
+            if re.fullmatch(r"[A-Za-z0-9]{8,25}", txt):
+                state["utr"] = txt
+                if state.get("photo_id"):
+                    _finalize_deposit(
+                        bot=bot,
+                        chat_id=message.chat.id,
+                        uid=uid,
+                        username=message.from_user.username,
+                        amount=state["amount"],
+                        ref_id=state["ref_id"],
+                        photo_id=state["photo_id"],
+                        utr=txt,
+                    )
+                else:
+                    bot.send_message(message.chat.id, "✅ UTR save ho gaya. Ab payment screenshot bhejein:")
+            else:
+                bot.send_message(
+                    message.chat.id,
+                    "📸 Payment screenshot bhejein (UTR optional hai; bhejna ho toh valid UTR likhein ya `skip` likhein):",
                 )
 
     @bot.message_handler(
         content_types=["photo"],
         func=lambda m: m.from_user.id in user_deposit_states
-        and user_deposit_states[m.from_user.id].get("step") == "awaiting_photo",
+        and user_deposit_states[m.from_user.id].get("step") == "awaiting_photo_or_utr",
     )
     def handle_deposit_photo(message):
         uid = message.from_user.id
-        user_deposit_states[uid]["photo_id"] = message.photo[-1].file_id
-        user_deposit_states[uid]["step"] = "awaiting_utr"
-        bot.send_message(message.chat.id, "📸 Screenshot mil gaya! Ab UTR / TRF ID bhejein:")
+        state = user_deposit_states[uid]
+        photo_id = message.photo[-1].file_id
+        state["photo_id"] = photo_id
+        utr = state.get("utr") or f"NOUTR-{state['ref_id']}"
+        _finalize_deposit(
+            bot=bot,
+            chat_id=message.chat.id,
+            uid=uid,
+            username=message.from_user.username,
+            amount=state["amount"],
+            ref_id=state["ref_id"],
+            photo_id=photo_id,
+            utr=utr,
+        )
 
     @bot.callback_query_handler(func=lambda call: call.data == "dep_paid_btn")
     def handle_paid_button(call):
         uid = call.from_user.id
         ensure_user(uid, username=call.from_user.username, full_name=call.from_user.full_name)
         if uid in user_deposit_states and user_deposit_states[uid].get("step") == "awaiting_paid":
-            user_deposit_states[uid]["step"] = "awaiting_photo"
+            state = user_deposit_states[uid]
+            state["step"] = "awaiting_photo_or_utr"
+            amount = state["amount"]
+            ref_id = state["ref_id"]
             bot.answer_callback_query(call.id)
-            bot.send_message(call.message.chat.id, "📸 Payment ka screenshot bhejein:")
+
+            msg = (
+                "✅ 𝗣𝗮𝘆𝗺𝗲𝗻𝘁 𝗦𝘂𝗯𝗺𝗶𝘁𝘁𝗲𝗱!\n"
+                "━━━━━━━━━━━━━━━━━━━━\n\n"
+                "📸 Please send your payment screenshot for verification.\n\n"
+                f"💰 Paid Amount: ₹{amount:.2f}\n\n"
+                "🔖 Transaction Ref ID:\n"
+                f"{ref_id}\n\n"
+                f"💳 Owner UPI ID: {UPI_ID}\n\n"
+                "🧾 UTR / UPI Reference Number: Optional\n"
+                "⏳ Your payment will be verified manually.\n"
+                "📤 Send your payment screenshot now.\n\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                "🙏 Thank you for your payment!"
+            )
+            bot.send_message(call.message.chat.id, msg)
         else:
             bot.answer_callback_query(call.id, "Pehle Deposit amount enter karein.")
