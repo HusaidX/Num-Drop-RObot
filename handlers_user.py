@@ -1,6 +1,6 @@
 import math
 from telebot import types
-from config import LOG_GROUP_ID, SUPPORT_USERNAME, UPDATES_URL, USD_RATE
+from config import ADMIN_ID, LOG_GROUP_ID, SUPPORT_USERNAME, UPDATES_URL, USD_RATE
 from db import (
     users_col,
     categories_col,
@@ -18,9 +18,12 @@ PAGE_SIZE = 16
 user_search_states: dict[int, dict] = {}
 
 START_WELCOME_TEXT = (
-    "🛒 Choose the items you need:\n\n"
-    "❗️ If you have not used our products before, please make a small test purchase "
-    "first to avoid unnecessary disputes! Thank you for your cooperation"
+    "🛒 𝗦𝗲𝗹𝗲𝗰𝘁 𝗬𝗼𝘂𝗿 𝗜𝘁𝗲𝗺𝘀\n"
+    "━━━━━━━━━━━━━━━━━━━━\n\n"
+    "📦 Choose the items you want to purchase.\n\n"
+    "⚠️ New Customer Notice:\n"
+    "If you're using our products for the first time, we recommend starting with a small test purchase to ensure everything meets your expectations.\n\n"
+    "🤝 Thank you for your cooperation and trust!"
 )
 
 
@@ -35,6 +38,8 @@ def main_menu_keyboard(uid: int):
         types.KeyboardButton("💰 Deposit"),
     )
     kb.row(types.KeyboardButton("📞 Support"))
+    if uid == ADMIN_ID:
+        kb.row(types.KeyboardButton("admin cmd"))
     return kb
 
 
@@ -183,9 +188,13 @@ def register_user_handlers(bot):
         uid = message.from_user.id
         ensure_user(uid, username=message.from_user.username, full_name=message.from_user.full_name)
         text = (
-            "🏪 Sell Your Telegram Accounts\n\n"
-            "Tap below to open our account-buying bot and start selling.\n\n"
-            f"Username @{SUPPORT_USERNAME}"
+            "🏪 𝗦𝗲𝗹𝗹 𝗬𝗼𝘂𝗿 𝗧𝗲𝗹𝗲𝗴𝗿𝗮𝗺 𝗔𝗰𝗰𝗼𝘂𝗻𝘁𝘀\n"
+            "━━━━━━━━━━━━━━━━━━━━\n\n"
+            "💰 Want to sell your Telegram accounts?\n\n"
+            "👇 Tap the button below to open our account-buying  and get started.\n\n"
+            f"👤 Contact: @{SUPPORT_USERNAME}\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "🤝 Thank you for choosing our service!"
         )
         kb = types.InlineKeyboardMarkup()
         kb.add(types.InlineKeyboardButton(f"@{SUPPORT_USERNAME}", url=f"https://t.me/{SUPPORT_USERNAME}"))
@@ -361,7 +370,11 @@ def register_user_handlers(bot):
             _, service, ptype = data.split("_", 2)
             user_search_states[uid] = {"service": service, "ptype": ptype}
             bot.answer_callback_query(call.id)
-            bot.send_message(call.message.chat.id, "🔍 Country ka naam ya code likhein (e.g., `India` ya `+91`):", parse_mode="Markdown")
+            bot.send_message(
+                call.message.chat.id,
+                "🔍 Country ka naam ya code likhein (e.g., `India` ya `+91`):",
+                parse_mode="Markdown",
+            )
 
         elif data.startswith("prod_"):
             pid = data.split("_", 1)[1]
@@ -550,9 +563,10 @@ def register_user_handlers(bot):
             if LOG_GROUP_ID:
                 bot.send_message(LOG_GROUP_ID, log_msg, parse_mode="Markdown")
 
-            admin_alert = bot.send_message(
-                uid if uid == 0 else log_msg and call.message.chat.id and __import__("config").ADMIN_ID,
-                f"{log_msg}\n\n💡 Is message ko **Reply** karke buyer ko update bhejein.",
-                parse_mode="Markdown",
-            )
-            admin_order_replies[admin_alert.message_id] = uid
+            if ADMIN_ID:
+                admin_alert = bot.send_message(
+                    ADMIN_ID,
+                    f"{log_msg}\n\n💡 Is message ko **Reply** karke buyer ko update bhejein.",
+                    parse_mode="Markdown",
+                )
+                admin_order_replies[admin_alert.message_id] = uid
