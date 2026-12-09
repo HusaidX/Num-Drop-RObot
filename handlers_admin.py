@@ -18,6 +18,55 @@ admin_order_replies: dict[int, int] = {}
 admin_wizard_states: dict[int, dict] = {}
 pending_cat_delete: dict[int, str] = {}
 
+ADMIN_COMMANDS_GUIDE_TEXT = (
+    "🛠 *ADMIN COMMANDS GUIDE (WITH EXAMPLES)*\n"
+    "━━━━━━━━━━━━━━━━━━━━\n\n"
+    "*1. Product & Stock Commands*\n"
+    "• `/CreateProduct` — Step-by-step button wizard se product add karein.\n"
+    "  Example: `/CreateProduct`\n\n"
+    "• `/Addnum` — Actual/masked number product add karein.\n"
+    "  Format: `/Addnum | Service Type | Flag Country +Code | Number | Price | [Qty]`\n"
+    "  Example: `/Addnum | Telegram VIP | 🇮🇳 India +91 | 98765***** | 100 | 10`\n\n"
+    "• `/HideAdd` — Hidden number stock add karein (buyer ko `Number Hidden` dikhega).\n"
+    "  Format: `/HideAdd | VIP/Normal | Flag Country +Code | Price | [Qty]`\n"
+    "  Example: `/HideAdd | VIP | 🇮🇳 India +91***** ***** | 100 | 10`\n\n"
+    "• `/Addstock` — Existing stock badhayein ya naya stock add karein.\n"
+    "  Format: `/Addstock | Service Type | Flag Country +Code | Price | Qty`\n"
+    "  Example: `/Addstock | Telegram VIP | 🇮🇳 India +91 | 100 | 10`\n\n"
+    "• `/Removestock` — Kisi product ki quantity kam karein.\n"
+    "  Format: `/Removestock | PRODUCT_ID | Qty`\n"
+    "  Example: `/Removestock | PR1234 | 5`\n\n"
+    "• `/Removenum` — Product ko permanently delete karein.\n"
+    "  Format: `/Removenum | PRODUCT_ID`\n"
+    "  Example: `/Removenum | PR1234`\n\n"
+    "*2. Category Commands*\n"
+    "• `/CategoryAdd` — Nayi category add karein.\n"
+    "  Example: `/CategoryAdd | Instagram`\n\n"
+    "• `/CategoryRemove` — Category aur uske products remove karein.\n"
+    "  Example: `/CategoryRemove | Instagram`\n\n"
+    "• `/CategoryList` — Saari active categories dekhein.\n"
+    "  Example: `/CategoryList`\n\n"
+    "*3. User & Balance Commands*\n"
+    "• `/Addbalance` — User ke UPI balance mein balance add karein.\n"
+    "  Format: `/Addbalance | USER_ID | Amount`\n"
+    "  Example: `/Addbalance | 123456789 | 500`\n\n"
+    "• `/Removebalance` — User ka balance deduct karein.\n"
+    "  Format: `/Removebalance | USER_ID | Amount`\n"
+    "  Example: `/Removebalance | 123456789 | 200`\n\n"
+    "• `/Balance` — User ka UPI aur Referral balance check karein.\n"
+    "  Example: `/Balance | 123456789`\n\n"
+    "• `/Userinfo` — User ki complete info dekhein.\n"
+    "  Example: `/Userinfo | 123456789`\n\n"
+    "• `/Users` — Users list aur balances dekhein.\n"
+    "  Example: `/Users`\n\n"
+    "*4. Reports & Order Reply*\n"
+    "• `/Products` ya `/Stock` — Saare products/stock ki list dekhein.\n"
+    "  Example: `/Stock`\n\n"
+    "• `/History` ya `/Transactions` — Recent transactions dekhein.\n"
+    "  Example: `/History`\n\n"
+    "• *Order Reply:* Jab naya order aaye, us alert message ko **Reply** karke text likhein—woh seedha buyer ko chala jayega."
+)
+
 
 def _generate_unique_pid() -> str:
     base = int(time.time()) % 10000
@@ -83,6 +132,14 @@ def _save_product(
 def register_admin_handlers(bot):
     def is_admin(uid: int) -> bool:
         return uid == ADMIN_ID
+
+    @bot.message_handler(func=lambda m: is_admin(m.from_user.id) and m.text == "admin cmd")
+    def admin_cmd_menu_btn(message):
+        bot.send_message(
+            message.chat.id,
+            ADMIN_COMMANDS_GUIDE_TEXT,
+            parse_mode="Markdown",
+        )
 
     @bot.message_handler(commands=["CreateProduct"])
     def create_product_cmd(message):
@@ -615,17 +672,7 @@ def register_admin_handlers(bot):
     def admin_help_cmd(message):
         if not is_admin(message.from_user.id):
             return
-        bot.reply_to(
-            message,
-            (
-                "🛠 *Admin Commands*\n"
-                "`/CreateProduct`, `/Addnum`, `/HideAdd`, `/Addstock`, `/Removestock`, `/Removenum`,\n"
-                "`/CategoryAdd`, `/CategoryRemove`, `/CategoryList`,\n"
-                "`/Addbalance`, `/Removebalance`, `/Balance`, `/Userinfo`, `/Users`,\n"
-                "`/Products`, `/Stock`, `/History`, `/Transactions`"
-            ),
-            parse_mode="Markdown",
-        )
+        bot.reply_to(message, ADMIN_COMMANDS_GUIDE_TEXT, parse_mode="Markdown")
 
     @bot.message_handler(
         func=lambda m: is_admin(m.from_user.id)
