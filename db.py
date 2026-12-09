@@ -20,6 +20,8 @@ DEFAULT_CATEGORIES = ["Telegram", "Instagram", "Whatsapp"]
 
 
 def init_defaults():
+    # Remove legacy "Other" category if present
+    categories_col.delete_one({"name": "Other"})
     for cat in DEFAULT_CATEGORIES:
         categories_col.update_one(
             {"name": cat},
@@ -28,12 +30,21 @@ def init_defaults():
         )
 
 
-def ensure_user(uid: int, username: str | None = None, full_name: str | None = None, ref_by: int | None = None):
+def ensure_user(
+    uid: int,
+    username: str | None = None,
+    full_name: str | None = None,
+    ref_by: int | None = None,
+):
     now = datetime.now(timezone.utc)
     existing = users_col.find_one({"_id": uid})
 
     if not existing:
-        valid_ref = ref_by if (ref_by and ref_by != uid and users_col.find_one({"_id": ref_by})) else None
+        valid_ref = (
+            ref_by
+            if (ref_by and ref_by != uid and users_col.find_one({"_id": ref_by}))
+            else None
+        )
         users_col.insert_one({
             "_id": uid,
             "username": username,
@@ -81,7 +92,13 @@ def total_balance(user_doc: dict) -> float:
     return round(upi + ref, 2)
 
 
-def log_transaction(user_id: int, tx_type: str, amount: float, details: str, actor_id: int | None = None):
+def log_transaction(
+    user_id: int,
+    tx_type: str,
+    amount: float,
+    details: str,
+    actor_id: int | None = None,
+):
     transactions_col.insert_one({
         "user_id": user_id,
         "actor_id": actor_id or user_id,
