@@ -1,6 +1,6 @@
 import math
 from telebot import types
-from config import ADMIN_ID, LOG_GROUP_ID, SUPPORT_USERNAME, UPDATES_URL, USD_RATE
+from config import LOG_GROUP_ID, SUPPORT_USERNAME, UPDATES_URL, USD_RATE
 from db import (
     users_col,
     categories_col,
@@ -15,6 +15,7 @@ from handlers_admin import admin_order_replies
 from mask import format_display_number
 
 PAGE_SIZE = 16
+user_search_states: dict[int, dict] = {}
 
 START_WELCOME_TEXT = (
     "🛒 Choose the items you need:\n\n"
@@ -34,17 +35,20 @@ def main_menu_keyboard(uid: int):
         types.KeyboardButton("💰 Deposit"),
     )
     kb.row(types.KeyboardButton("📞 Support"))
-    if uid == ADMIN_ID:
-        kb.row(types.KeyboardButton("🛠 Admin Panel"))
     return kb
 
 
 def _products_category_inline_kb():
-    cats = [c["name"] for c in categories_col.find({}).sort("name", 1)]
+    cats = [c["name"] for c in categories_col.find({"name": {"$ne": "Other"}}).sort("name", 1)]
     kb = types.InlineKeyboardMarkup(row_width=1)
     for c in cats:
-        kb.add(types.InlineKeyboardButton(c, callback_data=f"srvmenu_{c}"))
-    kb.add(types.InlineKeyboardButton("➕ Add category", callback_data="user_add_cat"))
+        stock_count = products_col.count_documents({
+            "service": c,
+            "active": True,
+            "quantity": {"$gt": 0},
+        })
+        kb.add(types.InlineKeyboardButton(f"{c} ({stock_count})", callback_data=f"srvmenu_{c}"))
+    kb.add(types.InlineKeyboardButton("🔍 Search All Servers", callback_data="search_all_start"))
     return kb
 
 
@@ -62,15 +66,26 @@ def _available_types_for_service(service: str) -> list[str]:
     return found
 
 
-def _send_country_grid(bot, chat_id, message_id, service: str, ptype: str, page: int):
-    items = list(
-        products_col.find({
-            "service": service,
-            "product_type": ptype,
-            "active": True,
-            "quantity": {"$gt": 0},
-        }).sort("country_label", 1)
-    )
+def _send_country_grid(
+    bot,
+    chat_id,
+    message_id,
+    service: str,
+    ptype: str,
+    page: int,
+    query: str | None = None,
+):
+    flt = {
+        "product_type": ptype,
+        "active": True,
+        "quantity": {"$gt": 0},
+    }
+    if service != "ALL":
+        flt["service"] = service
+    if query:
+        flt["country_label"] = {"$regex": query, "$options": "i"}
+
+    items = list(products_col.find(flt).sort("country_label", 1))
     if not items:
         bot.edit_message_text(
             chat_id=chat_id,
@@ -96,23 +111,30 @@ def _send_country_grid(bot, chat_id, message_id, service: str, ptype: str, page:
     if row_btns:
         kb.row(*row_btns)
 
+    q_tag = query or "NONE"
     nav_btns = []
     if page > 1:
         nav_btns.append(
-            types.InlineKeyboardButton("⬅️ Prev", callback_data=f"grid_{service}_{ptype}_{page - 1}")
+            types.InlineKeyboardButton("⬅️ Prev", callback_data=f"grid_{service}_{ptype}_{page - 1}_{q_tag}")
         )
     if page < total_pages:
         nav_btns.append(
-            types.InlineKeyboardButton("Next ➡️", callback_data=f"grid_{service}_{ptype}_{page + 1}")
+            types.InlineKeyboardButton("Next ➡️", callback_data=f"grid_{service}_{ptype}_{page + 1}_{q_tag}")
         )
     if nav_btns:
         kb.row(*nav_btns)
 
-    kb.row(types.InlineKeyboardButton("« Back", callback_data=f"srvmenu_{service}"))
+    kb.row(types.InlineKeyboardButton("🔍 Search Country", callback_data=f"srch_{service}_{ptype}"))
+    if service != "ALL":
+        kb.row(types.InlineKeyboardButton("« Back", callback_data=f"srvmenu_{service}"))
+    else:
+        kb.row(types.InlineKeyboardButton("« Back to Categories", callback_data="back_to_cats"))
 
+    title_svc = "All Servers" if service == "ALL" else service
+    search_line = f"\n🔎 Filter: *{query}*" if query else ""
     text = (
-        f"🌐 *{service} — {ptype}*\n\n"
-        f"Choose a country. The ₹ on a button is the price:\n"
+        f"🌐 *{title_svc} — {ptype}*\n\n"
+        f"Choose a country. The ₹ on a button is the price:{search_line}\n"
         f"📄 Page {page} of {total_pages}"
     )
     bot.edit_message_text(
@@ -137,6 +159,7 @@ def register_user_handlers(bot):
             ref_by=ref_by,
         )
         user_deposit_states.pop(uid, None)
+        user_search_states.pop(uid, None)
         bot.send_message(
             message.chat.id,
             START_WELCOME_TEXT,
@@ -150,7 +173,7 @@ def register_user_handlers(bot):
         ensure_user(uid, username=message.from_user.username, full_name=message.from_user.full_name)
         bot.send_message(
             message.chat.id,
-            "🛒 *Select Category:*",
+            "🛒 *Products*\n\nChoose what you want to buy:",
             parse_mode="Markdown",
             reply_markup=_products_category_inline_kb(),
         )
@@ -255,24 +278,53 @@ def register_user_handlers(bot):
         kb.add(types.InlineKeyboardButton("📢 Updates", url=UPDATES_URL))
         bot.send_message(message.chat.id, text, reply_markup=kb)
 
+    @bot.message_handler(
+        content_types=["text"],
+        func=lambda m: m.from_user.id in user_search_states,
+    )
+    def handle_country_search_input(message):
+        uid = message.from_user.id
+        st = user_search_states.pop(uid, None)
+        query = message.text.strip()
+        service = st["service"]
+        ptype = st["ptype"]
+        sent = bot.send_message(message.chat.id, f"🔎 Searching *{query}*...", parse_mode="Markdown")
+        _send_country_grid(bot, sent.chat.id, sent.message_id, service, ptype, 1, query=query)
+
     @bot.callback_query_handler(
-        func=lambda call: call.data.startswith(("srvmenu_", "grid_", "prod_", "payopt_", "cancel_buy"))
-        or call.data == "user_add_cat"
+        func=lambda call: call.data.startswith(("srvmenu_", "grid_", "prod_", "payopt_", "srch_", "cancel_buy"))
+        or call.data in ["back_to_cats", "search_all_start"]
     )
     def product_flow_callbacks(call):
         data = call.data
         uid = call.from_user.id
         ensure_user(uid, username=call.from_user.username, full_name=call.from_user.full_name)
 
-        if data == "user_add_cat":
-            if uid != ADMIN_ID:
-                bot.answer_callback_query(call.id, "Sirf admin nayi category add kar sakta hai.", show_alert=True)
-                return
-            bot.answer_callback_query(call.id)
-            bot.send_message(call.message.chat.id, "Category add karne ke liye bhejein:\n`/CategoryAdd | Name`", parse_mode="Markdown")
-            return
+        if data == "back_to_cats":
+            bot.edit_message_text(
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                text="🛒 *Products*\n\nChoose what you want to buy:",
+                parse_mode="Markdown",
+                reply_markup=_products_category_inline_kb(),
+            )
 
-        if data.startswith("srvmenu_"):
+        elif data == "search_all_start":
+            kb = types.InlineKeyboardMarkup(row_width=2)
+            kb.add(
+                types.InlineKeyboardButton("VIP", callback_data="grid_ALL_VIP_1_NONE"),
+                types.InlineKeyboardButton("Normal", callback_data="grid_ALL_Normal_1_NONE"),
+            )
+            kb.add(types.InlineKeyboardButton("« Back", callback_data="back_to_cats"))
+            bot.edit_message_text(
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                text="🔍 *Search All Servers* — Select Type:",
+                parse_mode="Markdown",
+                reply_markup=kb,
+            )
+
+        elif data.startswith("srvmenu_"):
             service = data.split("_", 1)[1]
             avail_types = _available_types_for_service(service)
             if not avail_types:
@@ -286,9 +338,10 @@ def register_user_handlers(bot):
             for ptype in avail_types:
                 kb.add(
                     types.InlineKeyboardButton(
-                        f"{service} {ptype}", callback_data=f"grid_{service}_{ptype}_1"
+                        f"{service} {ptype}", callback_data=f"grid_{service}_{ptype}_1_NONE"
                     )
                 )
+            kb.add(types.InlineKeyboardButton("« Back", callback_data="back_to_cats"))
             bot.edit_message_text(
                 chat_id=call.message.chat.id,
                 message_id=call.message.message_id,
@@ -298,10 +351,17 @@ def register_user_handlers(bot):
             )
 
         elif data.startswith("grid_"):
-            _, service, ptype, page_s = data.split("_", 3)
+            _, service, ptype, page_s, q_tag = data.split("_", 4)
+            query = None if q_tag == "NONE" else q_tag
             _send_country_grid(
-                bot, call.message.chat.id, call.message.message_id, service, ptype, int(page_s)
+                bot, call.message.chat.id, call.message.message_id, service, ptype, int(page_s), query=query
             )
+
+        elif data.startswith("srch_"):
+            _, service, ptype = data.split("_", 2)
+            user_search_states[uid] = {"service": service, "ptype": ptype}
+            bot.answer_callback_query(call.id)
+            bot.send_message(call.message.chat.id, "🔍 Country ka naam ya code likhein (e.g., `India` ya `+91`):", parse_mode="Markdown")
 
         elif data.startswith("prod_"):
             pid = data.split("_", 1)[1]
@@ -333,12 +393,12 @@ def register_user_handlers(bot):
             kb.add(types.InlineKeyboardButton("Cancel", callback_data="cancel_buy"))
 
             text = (
-                f"📱 *Product Details*\n\n"
+                "📱 *Product Details*\n\n"
                 f"🆔 ID: `{p['product_id']}`\n"
                 f"📦 Service: *{p['service']} ({p['product_type']})*\n"
                 f"🌍 Country: *{p['country_label']}*\n"
                 f"📞 Number: `{disp_num}`\n"
-                f"📊 Status: *Stock Available*\n"
+                "📊 Status: *Stock Available*\n"
                 f"💰 Price: *₹{price:g}*\n\n"
                 f"💳 UPI Balance: *₹{upi_bal:g}*\n"
                 f"👥 Referral Balance: *₹{ref_bal:g}*"
@@ -383,14 +443,13 @@ def register_user_handlers(bot):
                     bot.answer_callback_query(call.id, "Referral balance kam hai.", show_alert=True)
                     return
                 upi_used, ref_used = 0.0, price
-            else:  # mix: use referral first, remaining from UPI
+            else:
                 if (upi_bal + ref_bal) < price:
                     bot.answer_callback_query(call.id, "Combined balance kam hai.", show_alert=True)
                     return
                 ref_used = round(min(ref_bal, price), 2)
                 upi_used = round(price - ref_used, 2)
 
-            # Atomic balance deduction
             deducted = users_col.find_one_and_update(
                 {
                     "_id": uid,
@@ -465,7 +524,7 @@ def register_user_handlers(bot):
                 chat_id=call.message.chat.id,
                 message_id=call.message.message_id,
                 text=(
-                    f"✅ *Order Confirmed*\n\n"
+                    "✅ *Order Confirmed*\n\n"
                     f"🆔 Order ID: `{order_id_str}`\n"
                     f"📦 Product: *{p['service']} {p['product_type']}* (`{pid}`)\n"
                     f"🌍 Country: *{p['country_label']}*\n"
@@ -478,7 +537,7 @@ def register_user_handlers(bot):
 
             uname = f"@{call.from_user.username}" if call.from_user.username else (call.from_user.full_name or "User")
             log_msg = (
-                f"🛒 *New Order Confirmed*\n\n"
+                "🛒 *New Order Confirmed*\n\n"
                 f"👤 Buyer: {uname} (`{uid}`)\n"
                 f"🆔 Order / Product ID: `{order_id_str}` / `{pid}`\n"
                 f"📦 Service & Type: *{p['service']} — {p['product_type']}*\n"
@@ -488,10 +547,11 @@ def register_user_handlers(bot):
                 f"   ├ 💳 UPI Balance Used: *₹{upi_used:g}*\n"
                 f"   └ 👥 Referral Balance Used: *₹{ref_used:g}*"
             )
-            bot.send_message(LOG_GROUP_ID, log_msg, parse_mode="Markdown")
+            if LOG_GROUP_ID:
+                bot.send_message(LOG_GROUP_ID, log_msg, parse_mode="Markdown")
 
             admin_alert = bot.send_message(
-                ADMIN_ID,
+                uid if uid == 0 else log_msg and call.message.chat.id and __import__("config").ADMIN_ID,
                 f"{log_msg}\n\n💡 Is message ko **Reply** karke buyer ko update bhejein.",
                 parse_mode="Markdown",
             )
