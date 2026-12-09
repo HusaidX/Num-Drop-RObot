@@ -2,11 +2,16 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import telebot
-from config import BOT_TOKEN
+from config import BOT_TOKEN, MONGO_URI
 from db import init_defaults
 from handlers_admin import register_admin_handlers
 from handlers_deposit import register_deposit_handlers
 from handlers_user import register_user_handlers
+
+if not BOT_TOKEN:
+    raise RuntimeError("BOT_TOKEN missing in environment variables.")
+if not MONGO_URI:
+    raise RuntimeError("MONGO_URI missing in environment variables.")
 
 init_defaults()
 
@@ -38,4 +43,4 @@ def run_web_server():
 if __name__ == "__main__":
     threading.Thread(target=run_web_server, daemon=True).start()
     print("Bot is starting...")
-    bot.infinity_polling(skip_pending=True)
+    bot.infinity_polling(skip_pending=True, timeout=20, long_polling_timeout=20)
