@@ -29,6 +29,8 @@ def _generate_unique_pid() -> str:
 
 
 def _post_new_stock_to_updates(bot, doc: dict):
+    if not UPDATES_CHANNEL_ID:
+        return
     disp_num = format_display_number(doc.get("number_raw"), is_hidden=bool(doc.get("is_hidden")))
     msg = (
         "🆕 *New Stock Added!*\n\n"
@@ -44,32 +46,6 @@ def _post_new_stock_to_updates(bot, doc: dict):
         bot.send_message(UPDATES_CHANNEL_ID, msg, parse_mode="Markdown")
     except Exception:
         pass
-
-
-def admin_panel_keyboard():
-    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
-    buttons = [
-        "Create Product",
-        "Remove Product",
-        "Category Add",
-        "Category Remove",
-        "Category List",
-        "Add Number",
-        "Hidden Number Add",
-        "Add Stock",
-        "Remove Stock",
-        "Stock Details",
-        "Product List",
-        "Add Balance",
-        "Remove Balance",
-        "Users List",
-        "User Info",
-        "Transaction History",
-        "⬅️ Back to Menu",
-    ]
-    for i in range(0, len(buttons), 2):
-        kb.row(*[types.KeyboardButton(x) for x in buttons[i : i + 2]])
-    return kb
 
 
 def _save_product(
@@ -108,86 +84,13 @@ def register_admin_handlers(bot):
     def is_admin(uid: int) -> bool:
         return uid == ADMIN_ID
 
-    @bot.message_handler(func=lambda m: is_admin(m.from_user.id) and m.text == "🛠 Admin Panel")
-    def admin_panel_btn(message):
-        admin_wizard_states.pop(message.from_user.id, None)
-        bot.send_message(
-            message.chat.id,
-            "🛠 *Admin Control Panel*",
-            parse_mode="Markdown",
-            reply_markup=admin_panel_keyboard(),
-        )
-
-    @bot.message_handler(func=lambda m: is_admin(m.from_user.id) and m.text == "⬅️ Back to Menu")
-    def back_from_admin(message):
-        from handlers_user import main_menu_keyboard
-        admin_wizard_states.pop(message.from_user.id, None)
-        bot.send_message(
-            message.chat.id,
-            "Main Menu:",
-            reply_markup=main_menu_keyboard(message.from_user.id),
-        )
-
-    @bot.message_handler(
-        func=lambda m: is_admin(m.from_user.id)
-        and m.text
-        in [
-            "Create Product",
-            "Remove Product",
-            "Category Add",
-            "Category Remove",
-            "Category List",
-            "Add Number",
-            "Hidden Number Add",
-            "Add Stock",
-            "Remove Stock",
-            "Stock Details",
-            "Product List",
-            "Add Balance",
-            "Remove Balance",
-            "Users List",
-            "User Info",
-            "Transaction History",
-        ]
-    )
-    def admin_panel_buttons(message):
-        t = message.text
-        if t == "Create Product":
-            create_product_cmd(message)
-        elif t == "Category List":
-            category_list_cmd(message)
-        elif t in ["Product List", "Stock Details"]:
-            products_admin_cmd(message)
-        elif t == "Users List":
-            users_admin_cmd(message)
-        elif t == "Transaction History":
-            transactions_admin_cmd(message)
-        elif t == "Remove Product":
-            bot.reply_to(message, "Use: `/Removenum | PRODUCT_ID`", parse_mode="Markdown")
-        elif t == "Category Add":
-            bot.reply_to(message, "Use: `/CategoryAdd | Telegram`", parse_mode="Markdown")
-        elif t == "Category Remove":
-            bot.reply_to(message, "Use: `/CategoryRemove | Telegram`", parse_mode="Markdown")
-        elif t == "Add Number":
-            bot.reply_to(message, "Use:\n`/Addnum | Telegram VIP | 🇮🇳 India +91 | 98765***** | 100`", parse_mode="Markdown")
-        elif t == "Hidden Number Add":
-            bot.reply_to(message, "Use:\n`/HideAdd | VIP | 🇮🇳 India +91***** ***** | 100 | 10`", parse_mode="Markdown")
-        elif t == "Add Stock":
-            bot.reply_to(message, "Use:\n`/Addstock | Telegram VIP | 🇮🇳 India +91 | 100 | 10`", parse_mode="Markdown")
-        elif t == "Remove Stock":
-            bot.reply_to(message, "Use:\n`/Removestock | PR001 | 5`", parse_mode="Markdown")
-        elif t == "Add Balance":
-            bot.reply_to(message, "Use:\n`/Addbalance | USER_CHAT_ID | 500`", parse_mode="Markdown")
-        elif t == "Remove Balance":
-            bot.reply_to(message, "Use:\n`/Removebalance | USER_CHAT_ID | 200`", parse_mode="Markdown")
-        elif t == "User Info":
-            bot.reply_to(message, "Use:\n`/Userinfo | USER_CHAT_ID`", parse_mode="Markdown")
-
     @bot.message_handler(commands=["CreateProduct"])
     def create_product_cmd(message):
         if not is_admin(message.from_user.id):
             return
-        cats = [c["name"] for c in categories_col.find({}).sort("name", 1)] or ["Telegram", "Instagram", "Whatsapp"]
+        cats = [c["name"] for c in categories_col.find({"name": {"$ne": "Other"}}).sort("name", 1)] or [
+            "Telegram", "Instagram", "Whatsapp"
+        ]
         admin_wizard_states[message.from_user.id] = {"step": "service", "data": {}}
         kb = types.InlineKeyboardMarkup(row_width=2)
         for c in cats:
@@ -266,14 +169,14 @@ def register_admin_handlers(bot):
                 chat_id=call.message.chat.id,
                 message_id=call.message.message_id,
                 text=(
-                    f"9️⃣ *Confirm Product*\n\n"
+                    "9️⃣ *Confirm Product*\n\n"
                     f"Service: *{d['service']}*\n"
                     f"Type: *{d['product_type']}*\n"
                     f"Country: *{d['country_label']}*\n"
                     f"Hidden: *{d['is_hidden']}*\n"
                     f"Number: `{d.get('number_raw') or 'Number Hidden'}`\n"
                     f"Price: *₹{d['price']:g}*\n"
-                    f"Quantity: *1*"
+                    "Quantity: *1*"
                 ),
                 parse_mode="Markdown",
                 reply_markup=kb,
@@ -360,7 +263,7 @@ def register_admin_handlers(bot):
             bot.reply_to(
                 message,
                 (
-                    f"9️⃣ *Confirm Product*\n\n"
+                    "9️⃣ *Confirm Product*\n\n"
                     f"Service: *{d['service']}*\n"
                     f"Type: *{d['product_type']}*\n"
                     f"Country: *{d['country_label']}*\n"
@@ -587,7 +490,7 @@ def register_admin_handlers(bot):
     def category_list_cmd(message):
         if not is_admin(message.from_user.id):
             return
-        cats = [c["name"] for c in categories_col.find({}).sort("name", 1)]
+        cats = [c["name"] for c in categories_col.find({"name": {"$ne": "Other"}}).sort("name", 1)]
         bot.reply_to(message, "📂 *Categories:*\n" + "\n".join(f"• {c}" for c in cats), parse_mode="Markdown")
 
     @bot.message_handler(commands=["Addbalance"])
@@ -662,7 +565,7 @@ def register_admin_handlers(bot):
             bot.reply_to(
                 message,
                 (
-                    f"👤 *User Info*\n\n"
+                    "👤 *User Info*\n\n"
                     f"ID: `{uid}`\n"
                     f"Username: @{doc.get('username') or 'N/A'}\n"
                     f"UPI Balance: *₹{float(doc.get('upi_balance', 0)):g}*\n"
