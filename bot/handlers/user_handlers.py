@@ -159,6 +159,7 @@ async def buy_final(callback: CallbackQuery):
         "price": price,
         "status": "pending",
         "expires_at": exp,
+        "created_at": datetime.now(timezone.utc),
     })
 
     await callback.message.answer(
@@ -201,14 +202,11 @@ async def report_ban_btn(callback: CallbackQuery):
     await callback.answer()
 
 
-@router.message(F.text == "💰 Wallet")  # deposit shortcut below
 @router.callback_query(F.data == "dep_start")
-async def dep_start(event: Message | CallbackQuery, state: FSMContext):
-    msg = event.message if isinstance(event, CallbackQuery) else event
+async def dep_start(callback: CallbackQuery, state: FSMContext):
     await state.set_state(DepositState.waiting_amount)
-    await msg.answer("Amount (INR) likhein:")
-    if isinstance(event, CallbackQuery):
-        await event.answer()
+    await callback.message.answer("Amount (INR) likhein:")
+    await callback.answer()
 
 
 @router.message(DepositState.waiting_amount)
