@@ -24,6 +24,8 @@ from bot.config import (
 from bot.database.mongodb import (
     ensure_user,
     get_balance,
+    get_user_lang,
+    set_user_lang,
     deduct_balance_atomic,
     credit_balance,
     create_deposit,
@@ -44,6 +46,7 @@ from bot.keyboards.inline import (
     admin_deposit_kb,
     admin_ban_kb,
 )
+from bot.locales import LANGUAGES, get_text
 from bot.services.fivesim import FiveSimClient, build_upi_qr_url, to_inr
 
 router = Router()
@@ -63,6 +66,19 @@ def _log_targets() -> list[int]:
     if LOG_GROUP_ID:
         targets.add(LOG_GROUP_ID)
     return list(targets)
+
+
+def _lang_kb(current_lang: str) -> InlineKeyboardMarkup:
+    rows = []
+    codes = list(LANGUAGES.keys())
+    for i in range(0, len(codes), 2):
+        row = []
+        for code in codes[i : i + 2]:
+            label, _ = LANGUAGES[code]
+            mark = "✅ " if code == current_lang else ""
+            row.append(InlineKeyboardButton(text=f"{mark}{label}", callback_data=f"set_lang:{code}"))
+        rows.append(row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _force_join_kb() -> InlineKeyboardMarkup:
@@ -90,18 +106,15 @@ async def _is_user_joined(bot, user_id: int) -> bool:
         return True
 
 
-async def _require_join(event: Message | CallbackQuery) -> bool:
+async def _require_join(event: Message | CallbackQuery, lang: str) -> bool:
     uid = event.from_user.id
     if await _is_user_joined(event.bot, uid):
         return True
 
-    text = (
-        "<b>⚠️ Pehle Updates Channel Join Karein</b>\n\n"
-        "Deposit ya Number buy karne se pehle hamara official channel join karna zaroori hai."
-    )
+    text = f"<b>⚠️ {get_text(lang, 'join_required')}</b>"
     if isinstance(event, CallbackQuery):
         await event.message.answer(text, reply_markup=_force_join_kb())
-        await event.answer("Pehle channel join karein.", show_alert=True)
+        await event.answer(get_text(lang, "join_required"), show_alert=True)
     else:
         await event.answer(text, reply_markup=_force_join_kb())
     return False
@@ -129,33 +142,54 @@ def _parse_options(raw: dict, server_key: str) -> list[dict]:
     return out
 
 
+@router.message(Command("lang"))
+async def cmd_lang(message: Message):
+    await ensure_user(message.from_user.id, message.from_user.username)
+    current = await get_user_lang(message.from_user.id)
+    await message.answer("Select language / Zaban chunein:", reply_markup=_lang_kb(current))
+
+
+@router.callback_query(F.data.startswith("set_lang:"))
+async def set_lang_cb(callback: CallbackQuery):
+    code = callback.data.split(":")[1]
+    if code not in LANGUAGES:
+        await callback.answer("Invalid language.", show_alert=True)
+        return
+    await set_user_lang(callback.from_user.id, code)
+    label, _ = LANGUAGES[code]
+    await callback.message.edit_text(f"✅ Language set: <b>{label}</b>", reply_markup=_lang_kb(code))
+    await callback.answer(f"Saved: {label}")
+
+
 @router.callback_query(F.data == "check_join")
 async def check_join_cb(callback: CallbackQuery):
+    lang = await get_user_lang(callback.from_user.id)
     if await _is_user_joined(callback.bot, callback.from_user.id):
-        await callback.answer("✅ Verified! Ab aap bot use kar sakte hain.", show_alert=True)
-        await callback.message.answer("Welcome! Ab neeche se continue karein:", reply_markup=start_inline_kb())
+        await callback.answer("✅ Verified!", show_alert=True)
+        await callback.message.answer(get_text(lang, "choose_service"), reply_markup=start_inline_kb())
     else:
-        await callback.answer("❌ Aapne abhi channel join nahi kiya.", show_alert=True)
+        await callback.answer(get_text(lang, "join_required"), show_alert=True)
 
 
 @router.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext):
+    lang = await get_user_lang(message.from_user.id)
     current_state = await state.get_state()
     if current_state is None:
-        await message.answer("Koi active process nahi hai.", reply_markup=main_menu_reply)
+        await message.answer(get_text(lang, "cancelled"), reply_markup=main_menu_reply)
         return
     await state.clear()
-    await message.answer("Deposit cancel kar diya gaya hai.", reply_markup=main_menu_reply)
+    await message.answer(get_text(lang, "cancelled"), reply_markup=main_menu_reply)
 
 
 @router.message(CommandStart())
 async def cmd_start(message: Message):
     await ensure_user(message.from_user.id, message.from_user.username)
+    lang = await get_user_lang(message.from_user.id)
     bal = await get_balance(message.from_user.id)
     await message.answer(
-        f"Ahlan! <b>{BOT_USERNAME}</b>\n"
-        f"Balance: <b>₹{bal:.2f}</b>\n"
-        f"Updates: {UPDATES_URL} | Support: @{SUPPORT_USERNAME}",
+        get_text(lang, "start", bot=BOT_USERNAME, bal=bal)
+        + f"\nUpdates: {UPDATES_URL} | Support: @{SUPPORT_USERNAME}",
         reply_markup=main_menu_reply,
     )
     await message.answer("Menu:", reply_markup=start_inline_kb())
@@ -163,11 +197,10 @@ async def cmd_start(message: Message):
 
 @router.message(F.text == "🆘 Help")
 async def cmd_help(message: Message):
+    lang = await get_user_lang(message.from_user.id)
     await message.answer(
-        f"1) Updates channel join karein\n"
-        f"2) Deposit QR (Min ₹{MIN_DEPOSIT:.0f}) -> Screenshot\n"
-        "3) Service -> Server -> Country -> Tier\n"
-        "4) OTP aate hi 2FA on karein.\n"
+        f"1) {get_text(lang, 'join_required')}\n"
+        f"2) {get_text(lang, 'deposit_prompt', min_dep=MIN_DEPOSIT)}\n"
         f"Support: @{SUPPORT_USERNAME}"
     )
 
@@ -176,9 +209,10 @@ async def cmd_help(message: Message):
 @router.callback_query(F.data == "wallet")
 async def show_wallet(event: Message | CallbackQuery):
     uid = event.from_user.id
+    lang = await get_user_lang(uid)
     msg = event.message if isinstance(event, CallbackQuery) else event
     bal = await get_balance(uid)
-    await msg.answer(f"Wallet: <b>₹{bal:.2f}</b>")
+    await msg.answer(f"Wallet: <b>₹{bal:.2f}</b> ({lang.upper()})")
     if isinstance(event, CallbackQuery):
         await event.answer()
 
@@ -186,20 +220,22 @@ async def show_wallet(event: Message | CallbackQuery):
 @router.message(F.text == "📱 Number")
 @router.callback_query(F.data == "buy_svc")
 async def buy_svc(event: Message | CallbackQuery):
-    if not await _require_join(event):
+    lang = await get_user_lang(event.from_user.id)
+    if not await _require_join(event, lang):
         return
     msg = event.message if isinstance(event, CallbackQuery) else event
-    await msg.answer("Service chunein:", reply_markup=services_kb())
+    await msg.answer(get_text(lang, "choose_service"), reply_markup=services_kb())
     if isinstance(event, CallbackQuery):
         await event.answer()
 
 
 @router.callback_query(F.data.startswith("svc:"))
 async def pick_server(callback: CallbackQuery):
-    if not await _require_join(callback):
+    lang = await get_user_lang(callback.from_user.id)
+    if not await _require_join(callback, lang):
         return
     svc = callback.data.split(":")[1]
-    await callback.message.edit_text(f"<b>{svc.upper()}</b> — Server chunein:", reply_markup=servers_kb(svc))
+    await callback.message.edit_text(get_text(lang, "choose_server", svc=svc.upper()), reply_markup=servers_kb(svc))
     await callback.answer()
 
 
@@ -224,10 +260,11 @@ async def pick_country(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("cnt:"))
 async def pick_tier(callback: CallbackQuery):
+    lang = await get_user_lang(callback.from_user.id)
     _, svc, srv_key, country, op, base_str = callback.data.split(":")
     base_inr = float(base_str)
     await callback.message.edit_text(
-        f"{country.title()} ({op}) — Price Tier chunein:",
+        get_text(lang, "choose_tier", country=country.title(), op=op),
         reply_markup=tiers_kb(svc, srv_key, country, op, base_inr, PRICE_TIERS),
     )
     await callback.answer()
@@ -235,7 +272,8 @@ async def pick_tier(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("buy:"))
 async def buy_final(callback: CallbackQuery):
-    if not await _require_join(callback):
+    lang = await get_user_lang(callback.from_user.id)
+    if not await _require_join(callback, lang):
         return
     _, svc, srv_key, country, op, tier_key, price_str = callback.data.split(":")
     price = float(price_str)
@@ -281,6 +319,7 @@ async def buy_final(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("cncl:"))
 async def cancel_order_btn(callback: CallbackQuery):
+    lang = await get_user_lang(callback.from_user.id)
     order_id = callback.data.split(":")[1]
     try:
         await fivesim.cancel_order(order_id)
@@ -289,7 +328,7 @@ async def cancel_order_btn(callback: CallbackQuery):
     doc = await mark_order_refunded_once(order_id)
     if doc:
         await credit_balance(int(doc["user_id"]), float(doc["price"]))
-        await callback.message.answer(f"Cancelled & Refunded ₹{float(doc['price']):.2f}.")
+        await callback.message.answer(f"{get_text(lang, 'cancelled')} ₹{float(doc['price']):.2f}")
     await callback.answer()
 
 
@@ -319,27 +358,27 @@ async def report_ban_btn(callback: CallbackQuery):
 
 @router.callback_query(F.data == "dep_start")
 async def dep_start(callback: CallbackQuery, state: FSMContext):
-    if not await _require_join(callback):
+    lang = await get_user_lang(callback.from_user.id)
+    if not await _require_join(callback, lang):
         return
     await state.set_state(DepositState.waiting_amount)
-    await callback.message.answer(
-        f"Amount (INR) likhein (Min ₹{MIN_DEPOSIT:.0f}):\nCancel karne ke liye /cancel bhejein."
-    )
+    await callback.message.answer(get_text(lang, "deposit_prompt", min_dep=MIN_DEPOSIT))
     await callback.answer()
 
 
 @router.message(DepositState.waiting_amount)
 async def dep_amt(message: Message, state: FSMContext):
-    if not await _require_join(message):
+    lang = await get_user_lang(message.from_user.id)
+    if not await _require_join(message, lang):
         await state.clear()
         return
     try:
         amt = float(message.text.strip())
         if amt < MIN_DEPOSIT:
-            await message.answer(f"Minimum deposit ₹{MIN_DEPOSIT:.0f} hai.")
+            await message.answer(get_text(lang, "deposit_prompt", min_dep=MIN_DEPOSIT))
             return
     except Exception:
-        await message.answer(f"Valid amount likhein (Min ₹{MIN_DEPOSIT:.0f}).")
+        await message.answer(get_text(lang, "deposit_prompt", min_dep=MIN_DEPOSIT))
         return
 
     await state.update_data(amount=amt)
@@ -347,21 +386,18 @@ async def dep_amt(message: Message, state: FSMContext):
     qr = UPI_QR_SOURCE.strip() or build_upi_qr_url(UPI_ID, MERCHANT_NAME, amt, f"ND-{message.from_user.id}")
     await message.answer_photo(
         qr,
-        caption=(
-            f"UPI: <code>{UPI_ID}</code>\n"
-            f"Amount: <b>₹{amt:.2f}</b>\n"
-            "Payment ke baad screenshot bhejein (ya /cancel karein)."
-        ),
+        caption=get_text(lang, "deposit_wait_photo", upi=UPI_ID, amt=amt),
     )
 
 
 @router.message(DepositState.waiting_screenshot, F.photo)
 async def dep_proof(message: Message, state: FSMContext):
+    lang = await get_user_lang(message.from_user.id)
     amt = float((await state.get_data())["amount"])
     fid = message.photo[-1].file_id
     dep_id = await create_deposit(message.from_user.id, amt, fid)
     await state.clear()
-    await message.answer("Sent for approval.")
+    await message.answer(get_text(lang, "deposit_sent"))
 
     caption = (
         f"Deposit ₹{amt:.2f}\n"
@@ -378,10 +414,8 @@ async def dep_proof(message: Message, state: FSMContext):
 
 @router.message(DepositState.waiting_screenshot)
 async def dep_proof_invalid(message: Message):
-    await message.answer(
-        "Sirf <b>screenshot photo</b> bhejein — text ya file accept nahi hogi. "
-        "Cancel karne ke liye /cancel dabayein."
-    )
+    lang = await get_user_lang(message.from_user.id)
+    await message.answer(get_text(lang, "deposit_invalid_photo"))
 
 
 def start_poller(bot, uid: int, order_id, price: float, exp: datetime):
@@ -401,8 +435,9 @@ async def _poll(bot, uid: int, order_id, price: float, exp: datetime):
                 data = await fivesim.check_order(order_id)
                 sms = data.get("sms") or []
                 if sms and await mark_order_completed_once(order_id):
+                    lang = await get_user_lang(uid)
                     code = sms[-1].get("code") or sms[-1].get("text")
-                    await bot.send_message(uid, f"OTP: <code>{code}</code>")
+                    await bot.send_message(uid, get_text(lang, "otp_received", code=code))
                     return
             except Exception:
                 pass
