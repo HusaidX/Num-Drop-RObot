@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timezone, timedelta
 from aiogram import Router, F
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
@@ -136,6 +136,16 @@ async def check_join_cb(callback: CallbackQuery):
         await callback.message.answer("Welcome! Ab neeche se continue karein:", reply_markup=start_inline_kb())
     else:
         await callback.answer("❌ Aapne abhi channel join nahi kiya.", show_alert=True)
+
+
+@router.message(Command("cancel"))
+async def cmd_cancel(message: Message, state: FSMContext):
+    current_state = await state.get_state()
+    if current_state is None:
+        await message.answer("Koi active process nahi hai.", reply_markup=main_menu_reply)
+        return
+    await state.clear()
+    await message.answer("Deposit cancel kar diya gaya hai.", reply_markup=main_menu_reply)
 
 
 @router.message(CommandStart())
@@ -309,4 +319,109 @@ async def report_ban_btn(callback: CallbackQuery):
 
 @router.callback_query(F.data == "dep_start")
 async def dep_start(callback: CallbackQuery, state: FSMContext):
-    if not await _require_
+    if not await _require_join(callback):
+        return
+    await state.set_state(DepositState.waiting_amount)
+    await callback.message.answer(
+        f"Amount (INR) likhein (Min ₹{MIN_DEPOSIT:.0f}):\nCancel karne ke liye /cancel bhejein."
+    )
+    await callback.answer()
+
+
+@router.message(DepositState.waiting_amount)
+async def dep_amt(message: Message, state: FSMContext):
+    if not await _require_join(message):
+        await state.clear()
+        return
+    try:
+        amt = float(message.text.strip())
+        if amt < MIN_DEPOSIT:
+            await message.answer(f"Minimum deposit ₹{MIN_DEPOSIT:.0f} hai.")
+            return
+    except Exception:
+        await message.answer(f"Valid amount likhein (Min ₹{MIN_DEPOSIT:.0f}).")
+        return
+
+    await state.update_data(amount=amt)
+    await state.set_state(DepositState.waiting_screenshot)
+    qr = UPI_QR_SOURCE.strip() or build_upi_qr_url(UPI_ID, MERCHANT_NAME, amt, f"ND-{message.from_user.id}")
+    await message.answer_photo(
+        qr,
+        caption=(
+            f"UPI: <code>{UPI_ID}</code>\n"
+            f"Amount: <b>₹{amt:.2f}</b>\n"
+            "Payment ke baad screenshot bhejein (ya /cancel karein)."
+        ),
+    )
+
+
+@router.message(DepositState.waiting_screenshot, F.photo)
+async def dep_proof(message: Message, state: FSMContext):
+    amt = float((await state.get_data())["amount"])
+    fid = message.photo[-1].file_id
+    dep_id = await create_deposit(message.from_user.id, amt, fid)
+    await state.clear()
+    await message.answer("Sent for approval.")
+
+    caption = (
+        f"Deposit ₹{amt:.2f}\n"
+        f"User: <code>{message.from_user.id}</code>\n"
+        f"ID: <code>{dep_id}</code>"
+    )
+    for target_id in _log_targets():
+        try:
+            kb = admin_deposit_kb(dep_id) if target_id in ADMIN_IDS else None
+            await message.bot.send_photo(target_id, fid, caption=caption, reply_markup=kb)
+        except Exception:
+            pass
+
+
+@router.message(DepositState.waiting_screenshot)
+async def dep_proof_invalid(message: Message):
+    await message.answer(
+        "Sirf <b>screenshot photo</b> bhejein — text ya file accept nahi hogi. "
+        "Cancel karne ke liye /cancel dabayein."
+    )
+
+
+def start_poller(bot, uid: int, order_id, price: float, exp: datetime):
+    k = str(order_id)
+    if k in _active_pollers:
+        return
+    _active_pollers.add(k)
+    asyncio.create_task(_poll(bot, uid, order_id, price, exp))
+
+
+async def _poll(bot, uid: int, order_id, price: float, exp: datetime):
+    k = str(order_id)
+    try:
+        while datetime.now(timezone.utc) < exp:
+            await asyncio.sleep(8)
+            try:
+                data = await fivesim.check_order(order_id)
+                sms = data.get("sms") or []
+                if sms and await mark_order_completed_once(order_id):
+                    code = sms[-1].get("code") or sms[-1].get("text")
+                    await bot.send_message(uid, f"OTP: <code>{code}</code>")
+                    return
+            except Exception:
+                pass
+        try:
+            await fivesim.cancel_order(order_id)
+        except Exception:
+            pass
+        doc = await mark_order_refunded_once(order_id)
+        if doc:
+            await credit_balance(uid, float(doc.get("price", price)))
+            await bot.send_message(uid, f"Timeout! Refund ₹{price:.2f}.")
+    finally:
+        _active_pollers.discard(k)
+
+
+async def recover_pending_orders(bot):
+    now = datetime.now(timezone.utc)
+    for doc in await get_pending_orders():
+        exp = doc.get("expires_at") or now
+        if isinstance(exp, datetime) and exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        start_poller(bot, int(doc["user_id"]), doc["provider_order_id"], float(doc.get("price", 0.0)), exp)
