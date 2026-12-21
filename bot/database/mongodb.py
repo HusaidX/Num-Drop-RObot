@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ASCENDING, DESCENDING
 from bot.config import MONGO_URI, DB_NAME
+from bot.locales import DEFAULT_LANG
 
 client = AsyncIOMotorClient(MONGO_URI)
 db = client[DB_NAME]
@@ -41,9 +42,23 @@ async def ensure_user(user_id: int, username: str | None = None):
     await users_col.update_one(
         {"_id": user_id},
         {
-            "$setOnInsert": {"balance": 0.0, "created_at": now},
+            "$setOnInsert": {"balance": 0.0, "lang": DEFAULT_LANG, "created_at": now},
             "$set": {"username": username or "", "updated_at": now},
         },
+        upsert=True,
+    )
+
+
+async def get_user_lang(user_id: int) -> str:
+    doc = await users_col.find_one({"_id": user_id}, {"lang": 1})
+    lang = (doc or {}).get("lang")
+    return str(lang) if lang else DEFAULT_LANG
+
+
+async def set_user_lang(user_id: int, lang: str):
+    await users_col.update_one(
+        {"_id": user_id},
+        {"$set": {"lang": lang, "updated_at": datetime.now(timezone.utc)}},
         upsert=True,
     )
 
