@@ -16,12 +16,14 @@ async def health(request: web.Request) -> web.Response:
 async def register_commands(bot: Bot):
     user_commands = [
         BotCommand(command="start", description="Open @NumDropRObot menu"),
+        BotCommand(command="lang", description="Change bot language"),
         BotCommand(command="cancel", description="Cancel active deposit"),
     ]
     await bot.set_my_commands(user_commands, scope=BotCommandScopeDefault())
 
     admin_commands = user_commands + [
         BotCommand(command="stats", description="Admin stats & 5SIM balance"),
+        BotCommand(command="dups", description="Inspect duplicate order IDs"),
     ]
     for admin_id in ADMIN_IDS:
         try:
