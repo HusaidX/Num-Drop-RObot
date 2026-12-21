@@ -7,17 +7,41 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 
 from bot.config import (
-    BOT_USERNAME, ADMIN_IDS, UPI_ID, MERCHANT_NAME,
-    PRICE_TIERS, SERVERS, OTP_TIMEOUT_SEC,
+    BOT_USERNAME,
+    ADMIN_IDS,
+    LOG_GROUP_ID,
+    MIN_DEPOSIT,
+    UPI_ID,
+    UPI_QR_SOURCE,
+    MERCHANT_NAME,
+    SUPPORT_USERNAME,
+    UPDATES_URL,
+    PRICE_TIERS,
+    SERVERS,
+    OTP_TIMEOUT_SEC,
 )
 from bot.database.mongodb import (
-    ensure_user, get_balance, deduct_balance_atomic, credit_balance,
-    create_deposit, orders_col, get_pending_orders,
-    mark_order_completed_once, mark_order_refunded_once, mark_order_ban_reported,
+    ensure_user,
+    get_balance,
+    deduct_balance_atomic,
+    credit_balance,
+    create_deposit,
+    orders_col,
+    get_pending_orders,
+    mark_order_completed_once,
+    mark_order_refunded_once,
+    mark_order_ban_reported,
 )
 from bot.keyboards.inline import (
-    main_menu_reply, start_inline_kb, services_kb, servers_kb,
-    countries_kb, tiers_kb, order_actions_kb, admin_deposit_kb, admin_ban_kb,
+    main_menu_reply,
+    start_inline_kb,
+    services_kb,
+    servers_kb,
+    countries_kb,
+    tiers_kb,
+    order_actions_kb,
+    admin_deposit_kb,
+    admin_ban_kb,
 )
 from bot.services.fivesim import FiveSimClient, build_upi_qr_url, to_inr
 
@@ -29,6 +53,13 @@ _active_pollers: set[str] = set()
 class DepositState(StatesGroup):
     waiting_amount = State()
     waiting_screenshot = State()
+
+
+def _log_targets() -> list[int]:
+    targets = set(ADMIN_IDS)
+    if LOG_GROUP_ID:
+        targets.add(LOG_GROUP_ID)
+    return list(targets)
 
 
 def _parse_options(raw: dict, server_key: str) -> list[dict]:
@@ -58,7 +89,9 @@ async def cmd_start(message: Message):
     await ensure_user(message.from_user.id, message.from_user.username)
     bal = await get_balance(message.from_user.id)
     await message.answer(
-        f"Ahlan! <b>{BOT_USERNAME}</b>\nBalance: <b>₹{bal:.2f}</b>",
+        f"Ahlan! <b>{BOT_USERNAME}</b>\n"
+        f"Balance: <b>₹{bal:.2f}</b>\n"
+        f"Updates: {UPDATES_URL} | Support: @{SUPPORT_USERNAME}",
         reply_markup=main_menu_reply,
     )
     await message.answer("Menu:", reply_markup=start_inline_kb())
@@ -66,7 +99,12 @@ async def cmd_start(message: Message):
 
 @router.message(F.text == "🆘 Help")
 async def cmd_help(message: Message):
-    await message.answer("1) Deposit QR -> Screenshot\n2) Service -> Server -> Country -> Tier\n3) OTP aate hi 2FA on karein.")
+    await message.answer(
+        f"1) Deposit QR (Min ₹{MIN_DEPOSIT:.0f}) -> Screenshot\n"
+        "2) Service -> Server -> Country -> Tier\n"
+        "3) OTP aate hi 2FA on karein.\n"
+        f"Support: @{SUPPORT_USERNAME}"
+    )
 
 
 @router.message(F.text == "💰 Wallet")
@@ -192,12 +230,18 @@ async def report_ban_btn(callback: CallbackQuery):
         await callback.answer("Report nahi ho saka.", show_alert=True)
         return
     price = float(doc.get("price", 0.0))
-    for aid in ADMIN_IDS:
-        await callback.bot.send_message(
-            aid,
-            f"🚫 <b>Ban Report</b>\nUser: <code>{callback.from_user.id}</code>\nOrder: <code>{order_id}</code>\nPrice: ₹{price:.2f}",
-            reply_markup=admin_ban_kb(order_id, callback.from_user.id, price),
-        )
+    log_text = (
+        f"🚫 <b>Ban Report</b>\n"
+        f"User: <code>{callback.from_user.id}</code>\n"
+        f"Order: <code>{order_id}</code>\n"
+        f"Price: ₹{price:.2f}"
+    )
+    for target_id in _log_targets():
+        try:
+            kb = admin_ban_kb(order_id, callback.from_user.id, price) if target_id in ADMIN_IDS else None
+            await callback.bot.send_message(target_id, log_text, reply_markup=kb)
+        except Exception:
+            pass
     await callback.message.answer("Ban report admin ko bhej di gayi hai.")
     await callback.answer()
 
@@ -205,7 +249,7 @@ async def report_ban_btn(callback: CallbackQuery):
 @router.callback_query(F.data == "dep_start")
 async def dep_start(callback: CallbackQuery, state: FSMContext):
     await state.set_state(DepositState.waiting_amount)
-    await callback.message.answer("Amount (INR) likhein:")
+    await callback.message.answer(f"Amount (INR) likhein (Min ₹{MIN_DEPOSIT:.0f}):")
     await callback.answer()
 
 
@@ -213,15 +257,20 @@ async def dep_start(callback: CallbackQuery, state: FSMContext):
 async def dep_amt(message: Message, state: FSMContext):
     try:
         amt = float(message.text.strip())
-        if amt <= 0:
-            raise ValueError()
+        if amt < MIN_DEPOSIT:
+            await message.answer(f"Minimum deposit ₹{MIN_DEPOSIT:.0f} hai.")
+            return
     except Exception:
-        await message.answer("Valid amount likhein.")
+        await message.answer(f"Valid amount likhein (Min ₹{MIN_DEPOSIT:.0f}).")
         return
+
     await state.update_data(amount=amt)
     await state.set_state(DepositState.waiting_screenshot)
-    qr = build_upi_qr_url(UPI_ID, MERCHANT_NAME, amt, f"ND-{message.from_user.id}")
-    await message.answer_photo(qr, caption=f"UPI: <code>{UPI_ID}</code>\n₹{amt:.2f}\nScreenshot bhejein.")
+    qr = UPI_QR_SOURCE.strip() or build_upi_qr_url(UPI_ID, MERCHANT_NAME, amt, f"ND-{message.from_user.id}")
+    await message.answer_photo(
+        qr,
+        caption=f"UPI: <code>{UPI_ID}</code>\nAmount: <b>₹{amt:.2f}</b>\nPayment ke baad screenshot bhejein.",
+    )
 
 
 @router.message(DepositState.waiting_screenshot, F.photo)
@@ -231,12 +280,18 @@ async def dep_proof(message: Message, state: FSMContext):
     dep_id = await create_deposit(message.from_user.id, amt, fid)
     await state.clear()
     await message.answer("Sent for approval.")
-    for aid in ADMIN_IDS:
-        await message.bot.send_photo(
-            aid, fid,
-            caption=f"Deposit ₹{amt:.2f}\nUser: <code>{message.from_user.id}</code>\nID: <code>{dep_id}</code>",
-            reply_markup=admin_deposit_kb(dep_id),
-        )
+
+    caption = (
+        f"Deposit ₹{amt:.2f}\n"
+        f"User: <code>{message.from_user.id}</code>\n"
+        f"ID: <code>{dep_id}</code>"
+    )
+    for target_id in _log_targets():
+        try:
+            kb = admin_deposit_kb(dep_id) if target_id in ADMIN_IDS else None
+            await message.bot.send_photo(target_id, fid, caption=caption, reply_markup=kb)
+        except Exception:
+            pass
 
 
 def start_poller(bot, uid: int, order_id, price: float, exp: datetime):
