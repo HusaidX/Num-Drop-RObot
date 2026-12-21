@@ -12,13 +12,53 @@ orders_col = db["orders"]
 deposits_col = db["deposits"]
 
 
+async def get_duplicate_provider_order_ids(limit: int = 20) -> list[dict]:
+    safe_limit = max(1, int(limit))
+    pipeline = [
+        {"$match": {"provider_order_id": {"$ne": None}}},
+        {
+            "$group": {
+                "_id": "$provider_order_id",
+                "count": {"$sum": 1},
+                "statuses": {"$addToSet": "$status"},
+                "doc_ids": {"$push": "$_id"},
+            }
+        },
+        {"$match": {"count": {"$gt": 1}}},
+        {"$sort": {"count": -1, "_id": 1}},
+        {"$limit": safe_limit},
+        {
+            "$project": {
+                "_id": 0,
+                "provider_order_id": "$_id",
+                "count": 1,
+                "statuses": 1,
+                "sample_doc_ids": {"$slice": ["$doc_ids", 5]},
+            }
+        },
+    ]
+    return [doc async for doc in orders_col.aggregate(pipeline)]
+
+
+async def _has_duplicate_provider_order_ids() -> bool:
+    dups = await get_duplicate_provider_order_ids(limit=1)
+    return len(dups) > 0
+
+
 async def ensure_indexes():
-    await orders_col.create_index(
-        [("provider_order_id", ASCENDING)],
-        unique=True,
-        sparse=True,
-        name="idx_orders_provider_id_unique",
-    )
+    if await _has_duplicate_provider_order_ids():
+        print(
+            "[WARN] Duplicate provider_order_id found in orders collection; "
+            "skipping unique index creation until duplicates are cleaned."
+        )
+    else:
+        await orders_col.create_index(
+            [("provider_order_id", ASCENDING)],
+            unique=True,
+            sparse=True,
+            name="idx_orders_provider_id_unique",
+        )
+
     await orders_col.create_index(
         [("status", ASCENDING), ("expires_at", ASCENDING)],
         name="idx_orders_status_expires",
