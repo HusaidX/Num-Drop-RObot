@@ -2,7 +2,7 @@ import asyncio
 from datetime import datetime, timezone, timedelta
 from aiogram import Router, F
 from aiogram.filters import CommandStart
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 
@@ -15,6 +15,7 @@ from bot.config import (
     UPI_QR_SOURCE,
     MERCHANT_NAME,
     SUPPORT_USERNAME,
+    UPDATES_CHANNEL_ID,
     UPDATES_URL,
     PRICE_TIERS,
     SERVERS,
@@ -49,6 +50,8 @@ router = Router()
 fivesim = FiveSimClient()
 _active_pollers: set[str] = set()
 
+_JOINED_STATUSES = {"creator", "administrator", "member"}
+
 
 class DepositState(StatesGroup):
     waiting_amount = State()
@@ -60,6 +63,48 @@ def _log_targets() -> list[int]:
     if LOG_GROUP_ID:
         targets.add(LOG_GROUP_ID)
     return list(targets)
+
+
+def _force_join_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="📢 Join Updates Channel", url=UPDATES_URL)],
+            [InlineKeyboardButton(text="✅ I Joined / Check", callback_data="check_join")],
+        ]
+    )
+
+
+async def _is_user_joined(bot, user_id: int) -> bool:
+    if not UPDATES_CHANNEL_ID or user_id in ADMIN_IDS:
+        return True
+    try:
+        member = await bot.get_chat_member(UPDATES_CHANNEL_ID, user_id)
+        status = getattr(member, "status", "")
+        if status in _JOINED_STATUSES:
+            return True
+        if status == "restricted" and getattr(member, "is_member", False):
+            return True
+        return False
+    except Exception:
+        # Bot channel mein admin na ho ya API error aaye to users lock na hon
+        return True
+
+
+async def _require_join(event: Message | CallbackQuery) -> bool:
+    uid = event.from_user.id
+    if await _is_user_joined(event.bot, uid):
+        return True
+
+    text = (
+        "<b>⚠️ Pehle Updates Channel Join Karein</b>\n\n"
+        "Deposit ya Number buy karne se pehle hamara official channel join karna zaroori hai."
+    )
+    if isinstance(event, CallbackQuery):
+        await event.message.answer(text, reply_markup=_force_join_kb())
+        await event.answer("Pehle channel join karein.", show_alert=True)
+    else:
+        await event.answer(text, reply_markup=_force_join_kb())
+    return False
 
 
 def _parse_options(raw: dict, server_key: str) -> list[dict]:
@@ -84,6 +129,15 @@ def _parse_options(raw: dict, server_key: str) -> list[dict]:
     return out
 
 
+@router.callback_query(F.data == "check_join")
+async def check_join_cb(callback: CallbackQuery):
+    if await _is_user_joined(callback.bot, callback.from_user.id):
+        await callback.answer("✅ Verified! Ab aap bot use kar sakte hain.", show_alert=True)
+        await callback.message.answer("Welcome! Ab neeche se continue karein:", reply_markup=start_inline_kb())
+    else:
+        await callback.answer("❌ Aapne abhi channel join nahi kiya.", show_alert=True)
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message):
     await ensure_user(message.from_user.id, message.from_user.username)
@@ -100,9 +154,10 @@ async def cmd_start(message: Message):
 @router.message(F.text == "🆘 Help")
 async def cmd_help(message: Message):
     await message.answer(
-        f"1) Deposit QR (Min ₹{MIN_DEPOSIT:.0f}) -> Screenshot\n"
-        "2) Service -> Server -> Country -> Tier\n"
-        "3) OTP aate hi 2FA on karein.\n"
+        f"1) Updates channel join karein\n"
+        f"2) Deposit QR (Min ₹{MIN_DEPOSIT:.0f}) -> Screenshot\n"
+        "3) Service -> Server -> Country -> Tier\n"
+        "4) OTP aate hi 2FA on karein.\n"
         f"Support: @{SUPPORT_USERNAME}"
     )
 
@@ -121,6 +176,8 @@ async def show_wallet(event: Message | CallbackQuery):
 @router.message(F.text == "📱 Number")
 @router.callback_query(F.data == "buy_svc")
 async def buy_svc(event: Message | CallbackQuery):
+    if not await _require_join(event):
+        return
     msg = event.message if isinstance(event, CallbackQuery) else event
     await msg.answer("Service chunein:", reply_markup=services_kb())
     if isinstance(event, CallbackQuery):
@@ -129,6 +186,8 @@ async def buy_svc(event: Message | CallbackQuery):
 
 @router.callback_query(F.data.startswith("svc:"))
 async def pick_server(callback: CallbackQuery):
+    if not await _require_join(callback):
+        return
     svc = callback.data.split(":")[1]
     await callback.message.edit_text(f"<b>{svc.upper()}</b> — Server chunein:", reply_markup=servers_kb(svc))
     await callback.answer()
@@ -166,6 +225,8 @@ async def pick_tier(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("buy:"))
 async def buy_final(callback: CallbackQuery):
+    if not await _require_join(callback):
+        return
     _, svc, srv_key, country, op, tier_key, price_str = callback.data.split(":")
     price = float(price_str)
     uid = callback.from_user.id
@@ -248,90 +309,4 @@ async def report_ban_btn(callback: CallbackQuery):
 
 @router.callback_query(F.data == "dep_start")
 async def dep_start(callback: CallbackQuery, state: FSMContext):
-    await state.set_state(DepositState.waiting_amount)
-    await callback.message.answer(f"Amount (INR) likhein (Min ₹{MIN_DEPOSIT:.0f}):")
-    await callback.answer()
-
-
-@router.message(DepositState.waiting_amount)
-async def dep_amt(message: Message, state: FSMContext):
-    try:
-        amt = float(message.text.strip())
-        if amt < MIN_DEPOSIT:
-            await message.answer(f"Minimum deposit ₹{MIN_DEPOSIT:.0f} hai.")
-            return
-    except Exception:
-        await message.answer(f"Valid amount likhein (Min ₹{MIN_DEPOSIT:.0f}).")
-        return
-
-    await state.update_data(amount=amt)
-    await state.set_state(DepositState.waiting_screenshot)
-    qr = UPI_QR_SOURCE.strip() or build_upi_qr_url(UPI_ID, MERCHANT_NAME, amt, f"ND-{message.from_user.id}")
-    await message.answer_photo(
-        qr,
-        caption=f"UPI: <code>{UPI_ID}</code>\nAmount: <b>₹{amt:.2f}</b>\nPayment ke baad screenshot bhejein.",
-    )
-
-
-@router.message(DepositState.waiting_screenshot, F.photo)
-async def dep_proof(message: Message, state: FSMContext):
-    amt = float((await state.get_data())["amount"])
-    fid = message.photo[-1].file_id
-    dep_id = await create_deposit(message.from_user.id, amt, fid)
-    await state.clear()
-    await message.answer("Sent for approval.")
-
-    caption = (
-        f"Deposit ₹{amt:.2f}\n"
-        f"User: <code>{message.from_user.id}</code>\n"
-        f"ID: <code>{dep_id}</code>"
-    )
-    for target_id in _log_targets():
-        try:
-            kb = admin_deposit_kb(dep_id) if target_id in ADMIN_IDS else None
-            await message.bot.send_photo(target_id, fid, caption=caption, reply_markup=kb)
-        except Exception:
-            pass
-
-
-def start_poller(bot, uid: int, order_id, price: float, exp: datetime):
-    k = str(order_id)
-    if k in _active_pollers:
-        return
-    _active_pollers.add(k)
-    asyncio.create_task(_poll(bot, uid, order_id, price, exp))
-
-
-async def _poll(bot, uid: int, order_id, price: float, exp: datetime):
-    k = str(order_id)
-    try:
-        while datetime.now(timezone.utc) < exp:
-            await asyncio.sleep(8)
-            try:
-                data = await fivesim.check_order(order_id)
-                sms = data.get("sms") or []
-                if sms and await mark_order_completed_once(order_id):
-                    code = sms[-1].get("code") or sms[-1].get("text")
-                    await bot.send_message(uid, f"OTP: <code>{code}</code>")
-                    return
-            except Exception:
-                pass
-        try:
-            await fivesim.cancel_order(order_id)
-        except Exception:
-            pass
-        doc = await mark_order_refunded_once(order_id)
-        if doc:
-            await credit_balance(uid, float(doc.get("price", price)))
-            await bot.send_message(uid, f"Timeout! Refund ₹{price:.2f}.")
-    finally:
-        _active_pollers.discard(k)
-
-
-async def recover_pending_orders(bot):
-    now = datetime.now(timezone.utc)
-    for doc in await get_pending_orders():
-        exp = doc.get("expires_at") or now
-        if isinstance(exp, datetime) and exp.tzinfo is None:
-            exp = exp.replace(tzinfo=timezone.utc)
-        start_poller(bot, int(doc["user_id"]), doc["provider_order_id"], float(doc.get("price", 0.0)), exp)
+    if not await _require_
