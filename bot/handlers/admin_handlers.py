@@ -2,10 +2,12 @@ from bson import ObjectId
 from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery
-from bot.config import ADMIN_IDS
+from bot.config import ADMIN_IDS, PROVIDER_CURRENCY
 from bot.database.mongodb import deposits_col, orders_col, credit_balance, get_stats_summary
+from bot.services.fivesim import FiveSimClient, to_inr
 
 router = Router()
+fivesim = FiveSimClient()
 
 
 @router.message(Command("stats"))
@@ -14,8 +16,19 @@ async def stats_cmd(message: Message):
     if message.from_user.id not in ADMIN_IDS:
         return
     s = await get_stats_summary()
+
+    fivesim_line = "5SIM Balance: <b>N/A</b>"
+    try:
+        prof = await fivesim.get_profile()
+        raw_bal = float(prof.get("balance", 0.0) or 0.0)
+        inr_bal = to_inr(raw_bal, apply_base_mult=False)
+        fivesim_line = f"5SIM Balance: <b>{raw_bal:.2f} {PROVIDER_CURRENCY}</b> (~₹{inr_bal:.2f})"
+    except Exception:
+        pass
+
     await message.answer(
-        f"<b>Stats</b>\nUsers: {s['users']}\nDone: {s['completed']} | Pending: {s['pending']}\n"
+        f"<b>Stats</b>\n{fivesim_line}\n"
+        f"Users: {s['users']}\nDone: {s['completed']} | Pending: {s['pending']}\n"
         f"Refunded: {s['refunded']} | Ban Review: {s['ban_review']}\n"
         f"Revenue: <b>₹{s['revenue']:.2f}</b>\nApproved Deposits: <b>₹{s['dep_approved']:.2f}</b> ({s['dep_pending']} pending)"
     )
