@@ -44,7 +44,10 @@ def countries_kb(service: str, server_key: str, options: list[dict]) -> InlineKe
     rows = []
     for o in options[:10]:
         txt = f"{o['country'].title()} • ₹{o['base_inr']:.2f} [{o['count']}]"
-        rows.append([InlineKeyboardButton(text=txt, callback_data=f"cnt:{service}:{server_key}:{o['country']}:{o['operator']}:{o['base_inr']}")])
+        rows.append([InlineKeyboardButton(
+            text=txt,
+            callback_data=f"cnt:{service}:{server_key}:{o['country']}:{o['operator']}:{o['base_inr']}",
+        )])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
