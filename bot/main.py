@@ -4,6 +4,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from bot.config import BOT_TOKEN, PORT
+from bot.database.mongodb import ensure_indexes
 from bot.handlers import user_handlers, admin_handlers
 
 
@@ -12,6 +13,7 @@ async def health(request: web.Request) -> web.Response:
 
 
 async def on_startup(bot: Bot):
+    await ensure_indexes()
     await user_handlers.recover_pending_orders(bot)
 
 
