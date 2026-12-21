@@ -22,6 +22,12 @@ class FiveSimClient:
     def __init__(self):
         self.headers = {"Authorization": f"Bearer {FIVESIM_API_KEY}", "Accept": "application/json"}
 
+    async def get_profile(self) -> dict:
+        async with aiohttp.ClientSession() as s:
+            async with s.get(f"{FIVESIM_BASE_URL}/user/profile", headers=self.headers, timeout=15) as r:
+                r.raise_for_status()
+                return await r.json()
+
     async def get_prices(self, product: str) -> dict:
         async with aiohttp.ClientSession() as s:
             async with s.get(f"{FIVESIM_BASE_URL}/guest/prices", params={"product": product}, timeout=20) as r:
