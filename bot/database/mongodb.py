@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import ASCENDING, DESCENDING
 from bot.config import MONGO_URI, DB_NAME
 
 client = AsyncIOMotorClient(MONGO_URI)
@@ -8,6 +9,31 @@ db = client[DB_NAME]
 users_col = db["users"]
 orders_col = db["orders"]
 deposits_col = db["deposits"]
+
+
+async def ensure_indexes():
+    await orders_col.create_index(
+        [("provider_order_id", ASCENDING)],
+        unique=True,
+        sparse=True,
+        name="idx_orders_provider_id_unique",
+    )
+    await orders_col.create_index(
+        [("status", ASCENDING), ("expires_at", ASCENDING)],
+        name="idx_orders_status_expires",
+    )
+    await orders_col.create_index(
+        [("user_id", ASCENDING), ("created_at", DESCENDING)],
+        name="idx_orders_user_created",
+    )
+    await deposits_col.create_index(
+        [("status", ASCENDING), ("created_at", DESCENDING)],
+        name="idx_deposits_status_created",
+    )
+    await deposits_col.create_index(
+        [("user_id", ASCENDING), ("created_at", DESCENDING)],
+        name="idx_deposits_user_created",
+    )
 
 
 async def ensure_user(user_id: int, username: str | None = None):
