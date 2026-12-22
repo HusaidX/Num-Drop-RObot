@@ -24,6 +24,8 @@ async def register_commands(bot: Bot):
     admin_commands = user_commands + [
         BotCommand(command="stats", description="Admin stats & 5SIM balance"),
         BotCommand(command="dups", description="Inspect duplicate order IDs"),
+        BotCommand(command="user", description="Lookup user profile & balance"),
+        BotCommand(command="addbal", description="Adjust user balance manually"),
     ]
     for admin_id in ADMIN_IDS:
         try:
