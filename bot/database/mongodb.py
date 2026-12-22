@@ -103,6 +103,41 @@ async def set_user_lang(user_id: int, lang: str):
     )
 
 
+async def get_user_summary(user_id: int) -> dict | None:
+    doc = await users_col.find_one(
+        {"_id": user_id},
+        {"username": 1, "balance": 1, "lang": 1, "created_at": 1, "updated_at": 1},
+    )
+    if not doc:
+        return None
+    orders_count = await orders_col.count_documents({"user_id": user_id})
+    deposits_count = await deposits_col.count_documents({"user_id": user_id})
+    return {
+        "user_id": int(doc["_id"]),
+        "username": doc.get("username") or "",
+        "balance": round(float(doc.get("balance", 0.0)), 2),
+        "lang": doc.get("lang") or DEFAULT_LANG,
+        "orders": orders_count,
+        "deposits": deposits_count,
+        "created_at": doc.get("created_at"),
+    }
+
+
+async def adjust_user_balance(user_id: int, delta: float) -> float:
+    now = datetime.now(timezone.utc)
+    doc = await users_col.find_one_and_update(
+        {"_id": user_id},
+        {
+            "$setOnInsert": {"username": "", "lang": DEFAULT_LANG, "created_at": now},
+            "$inc": {"balance": float(delta)},
+            "$set": {"updated_at": now},
+        },
+        upsert=True,
+        return_document=True,
+    )
+    return round(float((doc or {}).get("balance", 0.0)), 2)
+
+
 async def get_balance(user_id: int) -> float:
     doc = await users_col.find_one({"_id": user_id}, {"balance": 1})
     return float(doc.get("balance", 0.0)) if doc else 0.0
