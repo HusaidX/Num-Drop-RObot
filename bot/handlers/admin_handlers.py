@@ -9,6 +9,8 @@ from bot.database.mongodb import (
     credit_balance,
     get_stats_summary,
     get_duplicate_provider_order_ids,
+    get_user_summary,
+    adjust_user_balance,
 )
 from bot.services.fivesim import FiveSimClient, to_inr
 
@@ -38,6 +40,71 @@ async def stats_cmd(message: Message):
         f"Refunded: {s['refunded']} | Ban Review: {s['ban_review']}\n"
         f"Revenue: <b>₹{s['revenue']:.2f}</b>\nApproved Deposits: <b>₹{s['dep_approved']:.2f}</b> ({s['dep_pending']} pending)"
     )
+
+
+@router.message(Command("user"))
+async def cmd_user(message: Message):
+    if not message.from_user or message.from_user.id not in ADMIN_IDS:
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip().isdigit():
+        await message.answer("Usage: <code>/user &lt;user_id&gt;</code>")
+        return
+
+    target_id = int(parts[1].strip())
+    info = await get_user_summary(target_id)
+    if not info:
+        await message.answer(f"User <code>{target_id}</code> database mein nahi mila.")
+        return
+
+    uname = f"@{info['username']}" if info["username"] else "none"
+    await message.answer(
+        f"<b>User Profile</b>\n"
+        f"ID: <code>{info['user_id']}</code>\n"
+        f"Username: {uname}\n"
+        f"Balance: <b>₹{info['balance']:.2f}</b>\n"
+        f"Lang: <code>{info['lang']}</code>\n"
+        f"Orders: {info['orders']} | Deposits: {info['deposits']}"
+    )
+
+
+@router.message(Command("addbal"))
+async def cmd_addbal(message: Message):
+    if not message.from_user or message.from_user.id not in ADMIN_IDS:
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 3 or not parts[1].isdigit():
+        await message.answer(
+            "Usage: <code>/addbal &lt;user_id&gt; &lt;amount&gt;</code> "
+            "(e.g. <code>/addbal 123456 50</code> ya <code>-20</code>)"
+        )
+        return
+
+    target_id = int(parts[1])
+    try:
+        delta = float(parts[2])
+    except ValueError:
+        await message.answer("Valid numeric amount likhein.")
+        return
+
+    if delta == 0:
+        await message.answer("Amount 0 nahi ho sakta.")
+        return
+
+    new_bal = await adjust_user_balance(target_id, delta)
+    sign = "+" if delta > 0 else ""
+    await message.answer(
+        f"✅ Balance updated for <code>{target_id}</code>\n"
+        f"Change: <b>{sign}₹{delta:.2f}</b>\n"
+        f"New Balance: <b>₹{new_bal:.2f}</b>"
+    )
+    try:
+        await message.bot.send_message(
+            target_id,
+            f"Admin balance update: <b>{sign}₹{delta:.2f}</b>\nNew Balance: <b>₹{new_bal:.2f}</b>",
+        )
+    except Exception:
+        pass
 
 
 @router.message(Command("dups"))
